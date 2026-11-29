@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,sys,re
 ROOT=Path(__file__).resolve().parents[1]
-ALLOWED={'.py','.js','.mjs','.css','.html','.md','.txt','.tsv','.yml','.yaml','.toml','.cmd','.sh','.example'}
+ALLOWED={'.py','.js','.mjs','.css','.html','.md','.txt','.tsv','.yml','.yaml','.toml','.cmd','.ps1','.sh','.example'}
 DENIED={'data','output','uploads','reports','tools','design','.venv','.runtime','__pycache__'}
 
 def inspect(name,content):

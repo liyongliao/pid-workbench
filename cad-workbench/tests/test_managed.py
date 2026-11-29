@@ -58,7 +58,6 @@ class Services(Service):
         super().close()
 
 
-@unittest.skipIf(sys.platform=='win32','Linux/Mac managed service')
 class ManagedTests(unittest.TestCase):
     def test_editor_scope(self):
         s=Services()

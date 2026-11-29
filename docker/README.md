@@ -1,5 +1,5 @@
 # Docker 部署
 
-完整的项目介绍、Linux 引导安装、手动 Docker / NAS 部署、反向代理、备份、升级与精细模型迁移说明统一维护在 [项目 README](../README.md)，避免多份部署文档版本不一致。
+公开镜像为 [flb10086/pid-workbench](https://hub.docker.com/r/flb10086/pid-workbench)。同一版本标签支持 linux/amd64 与 linux/arm64。镜像内置 GNU LibreDWG、中文字体与模型处理工具。
 
-当前 Compose 标签为 3.5.1。源码构建：`docker compose build`；已导入同版离线镜像：`docker compose up -d --no-build`。
+从仓库根目录执行 `docker compose up -d --wait`。访问地址、资料盘挂载、原双容器实例迁移与备份步骤见[项目部署说明](../README.md)。

@@ -1,5 +1,5 @@
 """Publish verified whole-library generations. Web restarts never own CAD jobs."""
-import fcntl
+from service_lock import acquire
 import json
 import os
 import shutil
@@ -102,8 +102,7 @@ def execute(vault, job):
 
 
 def serve(vault):
-    lock=(vault.root/".worker.lock").open("a")
-    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    lock=acquire(vault.root/".worker.lock")
     from model_imports import worker as import_models
     threading.Thread(target=import_models,args=(vault.root,),daemon=True).start()
     status=capabilities()
@@ -117,6 +116,10 @@ def serve(vault):
     engine=Path(status["converter"].get("path") or ".")
     candidates=[Path("/engine/build.txt"),engine.parent/"build.txt",engine.parent.parent/"Resources/build.txt"]
     status["version"]=next((p.read_text(errors="replace").strip()[:120] for p in candidates if p.is_file()),"未提供版本号")
+    if status["converter"]["driver"]=="libredwg":
+        import subprocess
+        result=subprocess.run([str(engine),"--version"],capture_output=True,text=True,timeout=5)
+        status["version"]=result.stdout.strip()[:120] or "GNU LibreDWG"
     plist=engine.parent.parent/"Info.plist"
     if plist.is_file():
         import plistlib

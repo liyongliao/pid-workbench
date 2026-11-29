@@ -25,7 +25,7 @@ def main():
     project='pid-'+(re.sub('[^a-z0-9_-]+','-',instance.name.lower()).strip('-') or 'instance')+'-'+hashlib.sha256(str(instance).encode()).hexdigest()[:8]
     cmd=['docker','compose','--project-name',project,'--env-file',str(instance/'.env'),'-f',str(repo/'compose.yaml')]
     if args.dry_run:
-        print(json.dumps(dict(environment=values,commands=[cmd+['build'],cmd+['up','-d','--wait']]),ensure_ascii=False,indent=2));return
+        print(json.dumps(dict(environment=values,commands=[cmd+['pull'],cmd+['up','-d','--wait']]),ensure_ascii=False,indent=2));return
     subprocess.run(['docker','compose','version'],check=True)
     instance.mkdir(parents=True,exist_ok=True);(instance/'vault').mkdir()
     if not args.engine:engine.mkdir()
@@ -33,12 +33,11 @@ def main():
         for k,v in values.items():f.write(k+'='+json.dumps(v)+'\n')
     os.chmod(instance/'.env',0o600)
     subprocess.run(cmd+['config','--quiet'],check=True)
-    subprocess.run(cmd+['build'],check=True)
+    subprocess.run(cmd+['pull'],check=True)
     # Only change ownership of the newly created empty vault.
     subprocess.run(cmd+['run','--rm','--no-deps','--user','0','workbench','chown','1000:1000','/vault'],check=True)
     subprocess.run(cmd+['up','-d','--wait'],check=True)
     print('启动完成。请打开 '+origin.split(',')[0]+' ，安装码位于 '+str(instance/'vault/data/setup-token.txt'))
-    if not args.engine:print('未安装 DWG 转换器：可完成设置与查看已有资料；导入 DWG 前请补齐转换器配置。')
 
 if __name__=='__main__':
     try:main()

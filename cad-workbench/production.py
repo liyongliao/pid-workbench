@@ -154,6 +154,8 @@ class Request(server.Handler):
                 target[:]=recent+[row for row in target if row["id"] not in ids and row.get("status") in ("complete","failed")]
             status=health()
             state["system"].update(worker=status,canImport=status["ready"])
+            if status["online"]:
+                state["system"].update(converter=status["converter"],font={"available":status["font"]})
             state["cadRuntime"]["available"]=status["ready"]
             return self.send(state)
         if path=="/api/admin/system":
@@ -259,9 +261,8 @@ def mutation(handler,path,data):
 
 
 if __name__=="__main__":
-    import fcntl
-    lock=(store.root/".web.lock").open("a")
-    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    from service_lock import acquire
+    lock=acquire(store.root/".web.lock")
     from sheet_ai import retire_api_jobs
     retire_api_jobs(store)
     from waitress import serve

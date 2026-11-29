@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
  def authorize(self,admin=False):
   p=urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
   self.session=access.session(self.headers.get('Cookie'))
-  if not admin and p in ('/setup', '/setup.html', '/setup.js', '/setup.css', '/workspace-ui.css', '/product-header.js', '/api/site', '/login','/login.css','/login.js','/login-art.webp','/api/auth/session','/api/health'):return True
+  if not admin and p in ('/setup', '/setup.html', '/setup.js', '/converter-help.js', '/setup.css', '/workspace-ui.css', '/product-header.js', '/api/site', '/login','/login.css','/login.js','/login-art.webp','/api/auth/session','/api/health'):return True
   if not self.session:
    if self.command=='GET' and p in ('/','/index.html','/nwd.html','/twin.html','/accounts.html','/settings.html'):
     self.send(b'',302,headers={'Location':'/login?next='+urllib.parse.quote(self.path,safe='')})
