@@ -70,7 +70,7 @@ def converter_status():
                 "安装与服务器平台匹配的版本，将完整运行目录（含依赖和插件）放入下列目录，或设置 PID_DWG_CONVERTER 指向可执行文件。")
     if system == "Linux" and not prefer_gnu:
         guidance += " 无桌面的 Linux 使用 ODA 时需安装 xvfb 和 xauth。"
-    reason = "DWG 转换启动器缺失" if override == str(wrapper) and not wrapper.is_file() else "未配置可用的 DWG 引擎"
+    reason = "DWG 转换启动器缺失" if override and Path(override) == wrapper and not wrapper.is_file() else "未配置可用的 DWG 引擎"
     return dict(available=bool(path), bundled=bool(path and path.is_relative_to(BASE/"tools")),
                 platform=system, architecture=arch, path=str(path) if path else None, driver=driver,
                 name=("GNU LibreDWG" if driver=="libredwg" else "ODA File Converter") if path else reason,
