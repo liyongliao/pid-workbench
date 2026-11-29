@@ -14,7 +14,7 @@ def main():
     p.add_argument('--origin');p.add_argument('--engine',default='');p.add_argument('--directory',default='./instance');p.add_argument('--port',type=int,default=8765);p.add_argument('--dry-run',action='store_true')
     args=p.parse_args()
     if not 1<=args.port<=65535:raise ValueError('端口须在 1–65535 之间')
-    origin=origins(args.origin or input('浏览器访问地址（例如 http://192.168.1.20:8765）：').strip())
+    origin=origins(args.origin) if args.origin else ''
     instance=Path(args.directory).expanduser().resolve()
     if instance.exists() and any(instance.iterdir()):raise ValueError('实例目录不是空目录；更新已有项目请按 README 操作')
     engine=Path(args.engine).expanduser().resolve() if args.engine else instance/'engine'
@@ -37,7 +37,8 @@ def main():
     # Only change ownership of the newly created empty vault.
     subprocess.run(cmd+['run','--rm','--no-deps','--user','0','workbench','chown','1000:1000','/vault'],check=True)
     subprocess.run(cmd+['up','-d','--wait'],check=True)
-    print('启动完成。请打开 '+origin.split(',')[0]+' ，安装码位于 '+str(instance/'vault/data/setup-token.txt'))
+    url=origin.split(',')[0] if origin else f'http://服务器地址:{args.port}'
+    print('启动完成。请打开 '+url+' ，安装码位于 '+str(instance/'vault/data/setup-token.txt'))
 
 if __name__=='__main__':
     try:main()

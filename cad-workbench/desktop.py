@@ -44,12 +44,6 @@ def start(restart=False):
     host=os.environ.get("PID_HOST","0.0.0.0")
     address="127.0.0.1" if host=="0.0.0.0" else host
     env=dict(os.environ,PID_HOST=host,PID_PORT=str(port))
-    if "PID_PUBLIC_ORIGINS" not in env:
-        try:
-            ips={r[4][0] for r in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)}
-        except socket.gaierror:
-            ips={"127.0.0.1"}
-        env["PID_PUBLIC_ORIGINS"]=",".join(f"http://{ip}:{port}" for ip in ips)
     def health():
         connection=http.client.HTTPConnection(address,port,timeout=1)
         try:

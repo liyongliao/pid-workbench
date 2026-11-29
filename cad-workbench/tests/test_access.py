@@ -50,8 +50,22 @@ class AccessHTTPTests(unittest.TestCase):
    with self.subTest(path=path):self.assertEqual(self.s.request(path,'POST',{},self.viewer,headers)[0],403)
  def test_cross_origin_and_csrf(self):
   self.assertEqual(self.s.request('/api/auth/logout','POST',{},self.admin)[0],403)
-  self.assertEqual(self.s.request('/api/auth/login','POST',{},headers={'Origin':'http://untrusted.invalid'})[0],403)
-  self.assertEqual(self.s.request('/api/auth/setup','POST',{},headers={'Host':'untrusted.invalid'})[0],403)
+  self.assertEqual(self.s.request('/api/auth/login','POST',{},headers={'Sec-Fetch-Site':'cross-site'})[0],403)
+ def test_login_from_unconfigured_addresses(self):
+  login={'role':'viewer','password':self.s.viewer_password}
+  for host,origin in [('custom.example:9443','https://custom.example:9443'),('192.0.2.20:18080','http://192.0.2.20:18080'),('internal:8765','https://public.example')]:
+   with self.subTest(host=host):
+    self.assertEqual(self.s.request('/api/auth/login','POST',login,headers={'Host':host,'Origin':origin})[0],200)
+ def test_first_setup_at_custom_domain_uses_install_code(self):
+  service=Service()
+  try:
+   headers={'Host':'custom.example','Origin':'https://custom.example'}
+   data={'adminPassword':service.admin_password,'viewerPassword':service.viewer_password}
+   self.assertTrue(service.request('/api/auth/session',headers=headers)[1]['setupTokenRequired'])
+   self.assertEqual(service.request('/api/auth/setup','POST',data,headers=headers)[0],403)
+   data['setupToken']=(service.root/'data/setup-token.txt').read_text()
+   self.assertEqual(service.request('/api/auth/setup','POST',data,headers=headers)[0],200)
+  finally:service.close()
  def test_password_change_revokes_all_sessions(self):
   csrf={'X-CSRF-Token':self.s.request('/api/auth/session',cookie=self.admin)[1]['csrf']};password=secrets.token_urlsafe(18)
   self.assertEqual(self.s.request('/api/auth/passwords','POST',{'currentPassword':self.s.admin_password,'viewerPassword':password},self.admin,csrf)[0],200)

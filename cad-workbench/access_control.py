@@ -74,10 +74,10 @@ class AccessControl:
   if len(self.attempts)>=4096:self.attempts.pop(next(iter(self.attempts)))
   item=self.attempts.setdefault(ip,{'count':0,'start':time.time()});item['count']+=1
   raise AccessError('身份或密码不正确',401)
- def setup(self,data,ip):
+ def setup(self,data,ip,*,require_token=False):
   with self.lock:
    if self.config:raise AccessError('密码已设置，请登录后修改',409)
-   if not local_client(ip):
+   if require_token or not local_client(ip):
     self.guard_attempt(ip)
     supplied=data.get('setupToken','')
     if not isinstance(supplied,str) or not hmac.compare_digest(supplied,self.setup_code()):

@@ -61,7 +61,6 @@ def main():
         legacy = BASE.parent.parent/"工作台资料盘"
         default = legacy if sys.platform.startswith("linux") and (legacy/"workbench.sqlite3").is_file() else BASE.parent/"instance/vault"
         env.setdefault("PID_VAULT", str(default))
-        env.setdefault("PID_HOST", "127.0.0.1")
     if env.get("PID_VAULT"):
         env["PID_VAULT"] = str(Path(env["PID_VAULT"]).expanduser().resolve())
     args = [str(python), "-X", "utf8", str(BASE/script)]

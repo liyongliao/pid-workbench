@@ -50,16 +50,26 @@ class Handler(BaseHTTPRequestHandler):
    if self.pending_response:self.send(*self.pending_response)
   except (BrokenPipeError,ConnectionResetError):pass
   except Exception as ex:self.send({'error':str(ex)},500)
+ def setup_token_required(self):
+  if not local_client(self.client_address[0]):return True
+  # Only a browser using a loopback URL qualifies for local password bootstrap.
+  endpoints=['//'+self.headers.get('Host','')]
+  if self.headers.get('Origin'):endpoints.append(self.headers['Origin'])
+  for endpoint in endpoints:
+   host=urllib.parse.urlsplit(endpoint).hostname or ''
+   if host!='localhost' and not local_client(host):return True
+  return False
  def do_POST(self):
   try:
-   host=self.headers.get('Host','');origin=self.headers.get('Origin')
-   local_address=self.connection.getsockname()[0]
-   allowed_hosts={f'{address}:{self.server.server_port}' for address in ('127.0.0.1','localhost',local_address)}
-   # Containers see a bridge address; trust only explicitly configured external origins.
+   if self.headers.get('Sec-Fetch-Site')=='cross-site':
+    self.send({'error':'请在工作台页面内提交请求。'},403);return
    public={entry.strip() for entry in os.environ.get('PID_PUBLIC_ORIGINS','').split(',') if entry.strip()}
-   origins={'http://'+value for value in allowed_hosts}|public
-   if not any(urllib.parse.urlsplit(o).netloc==host for o in origins) or (origin and origin not in origins):
-    self.send({'error':'访问地址未通过校验。请使用管理员提供的工作台网址。'},403);return
+   if public:
+    local_address=self.connection.getsockname()[0]
+    origins=public|{f'http://{address}:{self.server.server_port}' for address in ('127.0.0.1','localhost',local_address)}
+    host=self.headers.get('Host','');origin=self.headers.get('Origin')
+    if not any(urllib.parse.urlsplit(o).netloc==host for o in origins) or (origin and origin not in origins):
+     self.send({'error':'访问地址未通过校验。请检查 PID_PUBLIC_ORIGINS 配置。'},403);return
    u=urllib.parse.urlparse(self.path)
    if u.path.startswith('/api/auth/'):
     self.auth_post(u.path);return
@@ -139,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
     if getattr(manager,'vault',None):
      from accounts import identity,session_identity
      login=identity(data.get('login'))
-    token=access.setup(data,ip)
+    token=access.setup(data,ip,require_token=self.setup_token_required())
     from site_config import begin
     begin(access.path.parent.parent)
     if getattr(manager,'vault',None):
@@ -178,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
   catalog=manager.catalog;manifest=manager.manifest;catmap=manager.catmap
   u=urllib.parse.urlparse(self.path);p=urllib.parse.unquote(u.path);q=urllib.parse.parse_qs(u.query)
   if p=='/api/auth/session':
-   self.send({'configured':bool(access.config),'canSetup':not access.config,'setupTokenRequired':not local_client(self.client_address[0]),'authenticated':bool(self.session),**({'role':self.session['role'],'csrf':self.session['csrf']} if self.session else {})});return
+   self.send({'configured':bool(access.config),'canSetup':not access.config,'setupTokenRequired':self.setup_token_required(),'authenticated':bool(self.session),**({'role':self.session['role'],'csrf':self.session['csrf']} if self.session else {})});return
   if p=='/api/site':
    from site_config import public
    self.send(public(access.path.parent.parent));return
@@ -306,4 +316,5 @@ class Handler(BaseHTTPRequestHandler):
    self.cached((p,f.stat().st_mtime_ns,f.stat().st_size),f.read_bytes,mimetypes.guess_type(f.name)[0] or 'application/octet-stream');return
   self.send(f.read_bytes(),ctype=mimetypes.guess_type(f.name)[0] or 'application/octet-stream')
 if __name__=='__main__':
+ if not access.config:access.setup_code()
  port=int(os.environ.get('PID_PORT','8765'));host=os.environ.get('PID_HOST','0.0.0.0');print(f'PID 图纸工作台：监听 {host}:{port}，本机访问 http://127.0.0.1:{port}',flush=True);ThreadingHTTPServer((host,port),Handler).serve_forever()
