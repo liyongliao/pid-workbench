@@ -43,7 +43,8 @@ def installation_lock(instance):
     # On Linux/macOS the directory itself is a stable lock across atomic checkpoint replacements.
     if os.name == 'nt':
         import msvcrt
-        key = hashlib.sha256(os.path.normcase(str(instance)).encode()).hexdigest()
+        # Short Windows names and junctions can designate the same directory.
+        key = hashlib.sha256(os.path.normcase(str(instance.resolve())).encode()).hexdigest()
         with (Path(tempfile.gettempdir())/('pid-install-'+key+'.lock')).open('a+b') as lock:
             lock.seek(0)
             try:

@@ -8,7 +8,6 @@ from ezdxf.addons.drawing import Frontend
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import build
 from cad_plane_vectors import corrected_svg
-from cad_runtime import drawing_font
 from cad_glyph_revision import HANDLE, PATH
 
 
@@ -23,7 +22,6 @@ class PlaneVectorTests(unittest.TestCase):
                                               'extrusion':(-1.224646799e-16,0,-1)})
             self.text.append(ent.dxf.handle)
         self.right = model.add_line((9,0),(9,2)).dxf.handle
-        build.display_fonts(self.doc,drawing_font())
         self.ext = [-2,-2,12,6]
         old,_ = build.render_vectors(self.doc,self.ext,Frontend)
         new,_ = build.render_vectors(self.doc,self.ext)

@@ -212,7 +212,8 @@ export class SceneLight{
   // so an imperceptible dolly cannot replace every receiver's shadow at once.
   const maxRadius=this.mode==='sheet'?90:185;
   const desired=T.MathUtils.clamp(view.camera.position.distanceTo(c)*.68,6,maxRadius);
-  const narrow=Math.min(maxRadius,2**(Math.ceil(Math.log2(desired)*2)/2)),wide=Math.min(maxRadius,narrow*Math.SQRT2);
+  const level=Math.ceil(Math.log2(desired)*2);
+  const narrow=Math.min(maxRadius,2**(level/2)),wide=Math.min(maxRadius,2**((level+1)/2));
   const blend=wide===narrow?0:T.MathUtils.smoothstep(desired/narrow,.88,1);
   const direction=this.mode==='platform'&&this.coastDir?this.coastDir:this.dir;
   const dirty=this.dirty||this.shadowDirection!==direction;
