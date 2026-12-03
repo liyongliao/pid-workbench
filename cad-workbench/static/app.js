@@ -173,7 +173,50 @@ async function search(){
  }finally{if(search.controller===controller)search.controller=null}
 }
 search.version=0;
-function setTab(tab,typing=false){if(['equipment','logic'].includes(tab)&&S.capabilities&&!S.capabilities.enabled[tab]){toast('相关资料尚未配置，或此功能已关闭');return}if(tab!==S.tab){if(S.tab==='equipment')cancelEquipmentRequest();CandidateComparison.clear();$('#inspector').hidePopover()}S.tab=tab;$('#directoryToggle').textContent=tab==='equipment'?'查找设备':'目录';$('#linkedViews').hidden=tab!=='drawings';Linked.visibility();if(tab!=='drawings')Linked.directory();document.body.classList.toggle('index-page',tab==='equipment'||tab==='logic');$('#tableView').classList.toggle('indexed-view',tab==='equipment'||tab==='logic');document.body.classList.toggle('management-page',tab==='management');$$('.nav').forEach(b=>{const active=b.dataset.tab===tab;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});$('#canvas').hidden=tab!=='drawings';$('#tableView').hidden=tab==='drawings';$('.drawing-actions').style.display=tab==='drawings'?'flex':'none';if(tab==='drawings'&&!S.drawing){renderEmptyLibrary();return}if(tab==='drawings'&&S.drawing){$('#drawingTitle').textContent=S.drawing.title;$('#breadcrumb').textContent=`${S.drawing.platform} / ${S.drawing.team||'工艺'} / ${shortCode(S.drawing.code)}`;requestAnimationFrame(()=>resizeView());}else if(tab==='equipment'){if(S.query){$('#drawingTitle').textContent='设备检索';$('#breadcrumb').textContent='工程图纸库 / 位号查询';$('#tableView').innerHTML='<p class="muted">正在检索设备…</p>';if(!typing)search()}else renderEquipment();}else if(tab==='logic'){renderLogic();}else if(tab==='management'){renderManagement();}}
+function setTab(tab,typing=false){
+ if(['equipment','logic'].includes(tab)&&S.capabilities&&!S.capabilities.enabled[tab]){
+  toast('相关资料尚未配置，或此功能已关闭');return
+ }
+ if(tab!==S.tab){
+  if(S.tab==='equipment')cancelEquipmentRequest();
+  if(tab!=='drawings'&&readerIntent?.kind==='drawing'){
+   ++S.loadVersion;readerIntent=null;readerNotice();
+  }
+  CandidateComparison.clear();$('#inspector').hidePopover()
+ }
+ S.tab=tab;
+ $('#directoryToggle').textContent=tab==='equipment'?'查找设备':'目录';
+ $('#linkedViews').hidden=tab!=='drawings';Linked.visibility();
+ if(tab!=='drawings')Linked.directory();
+ const indexed=tab==='equipment'||tab==='logic';
+ document.body.classList.toggle('index-page',indexed);
+ $('#tableView').classList.toggle('indexed-view',indexed);
+ document.body.classList.toggle('management-page',tab==='management');
+ $$('.nav').forEach(button=>{
+  const active=button.dataset.tab===tab;
+  button.classList.toggle('active',active);
+  if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current')
+ });
+ $('#canvas').hidden=tab!=='drawings';$('#tableView').hidden=tab==='drawings';
+ $('.drawing-actions').style.display=tab==='drawings'?'flex':'none';
+ if(tab==='drawings'){
+  if(!S.drawing){
+   if(!S.catalog.length||!S.capabilities?.enabled.drawings)renderEmptyLibrary();
+   else if(!readerIntent)loadDrawing(S.catalog[0].id);
+   return
+  }
+  $('#drawingTitle').textContent=S.drawing.title;
+  $('#breadcrumb').textContent=`${S.drawing.platform} / ${S.drawing.team||'工艺'} / ${shortCode(S.drawing.code)}`;
+  requestAnimationFrame(resizeView)
+ }else if(tab==='equipment'){
+  if(S.query){
+   $('#drawingTitle').textContent='设备检索';$('#breadcrumb').textContent='工程图纸库 / 位号查询';
+   $('#tableView').innerHTML='<p class="muted">正在检索设备…</p>';
+   if(!typing)search()
+  }else renderEquipment()
+ }else if(tab==='logic')renderLogic();
+ else if(tab==='management')renderManagement();
+}
 let readerEntry=null,readerIntent=null,rollbackKey=null;
 const recentViews=new Map();
 function currentReader(){
@@ -542,12 +585,16 @@ async function startReader(){
   readerNotice();updateList();if(typeof renderPlatforms==='function')renderPlatforms();
   if(!S.catalog.length||!S.capabilities.enabled.drawings){renderEmptyLibrary();return}
   const params=new URLSearchParams(location.search),requested=location.hash.slice(1);
+  const panel=params.get('panel'),tab=params.get('tab');
+  // A direct index visit has no drawing to restore. Fetch the CAD when the reader asks for it.
+  if(!requested&&!params.has('loc')&&!panel&&['equipment','logic'].includes(tab)&&S.capabilities.enabled[tab]){
+   setTab(tab);return
+  }
   const id=S.catalog.some(row=>row.id===requested)?requested:S.catalog[0].id;
   const handle=(!requested||requested===id)?params.get('loc'):null;
   const sourceBlock=!!handle&&params.get('entity')==='insert',saved=history.state?.pidReader;
   const restore=saved?.id===id&&(!handle||(saved.handle===handle&&!!saved.sourceBlock===sourceBlock))?saved:null;
   await loadDrawing(id,handle,true,restore,sourceBlock);
-  const panel=params.get('panel'),tab=params.get('tab');
   if(['equipment','logic'].includes(tab))setTab(tab);
   if(['management','missing','attributes'].includes(panel)){
    if(panel!=='missing'&&S.role!=='viewer')toggleManagement(true);
