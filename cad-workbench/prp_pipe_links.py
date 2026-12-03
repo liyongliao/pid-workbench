@@ -6,7 +6,7 @@ import math
 import re
 from threading import Lock
 
-from autoflow_objects import source_record
+from autoflow_objects import checked_record
 from pipe_locations import normal
 from prp_pipe_arrows import evidence
 
@@ -14,29 +14,6 @@ NUMBER = re.compile(r'(?:(?:DN)?\d+(?: \d+/\d+|/\d+)?"?|X")-[A-Z][A-Z0-9]{0,3}-(
 INCH_SIZE = re.compile(r'(?:[1-9]\d*(?: [1-9]\d*/[1-9]\d*)?|[1-9]\d*/[1-9]\d*)"')
 PIPE_ROLES = {'PMA:MAINPROCESSLINE', 'PMA:UTLITYLINE', 'PMA:UTILITYLINE'}
 _LOCKS = tuple(Lock() for _ in range(4))
-
-
-def checked_record(entity):
-    """A damaged/multiple application record cannot identify an object's pipe."""
-    if not entity.xdata:
-        return None
-    apps = [a for a in entity.xdata.data if a.upper().startswith('JB-AFLOW')]
-    if len(apps) != 1:
-        return None
-    depth, handles = 0, set()
-    for code, value in entity.xdata.data[apps[0]]:
-        if code == 1002:
-            if value not in ('{', '}'):
-                return None
-            depth += 1 if value == '{' else -1
-            if depth < 0:
-                return None
-        elif code == 1005 and not depth:
-            handles.add(value)
-    record = None if depth else source_record(entity)
-    if record and record[0] == 'XPI' and len(handles) != 1:
-        return record[0], set(), record[2]
-    return record
 
 
 def centerline(entity):

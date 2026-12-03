@@ -35,6 +35,63 @@ def source_record(entity):
     return None
 
 
+def checked_record(entity):
+    """Read a single well-formed AutoFLOW application and its top-level peers."""
+    if entity is None or not entity.xdata:
+        return None
+    apps = [a for a in entity.xdata.data if a.upper().startswith('JB-AFLOW')]
+    if len(apps) != 1:
+        return None
+    depth, handles = 0, set()
+    for code, value in entity.xdata.data[apps[0]]:
+        if code == 1002:
+            if value not in ('{', '}'):
+                return None
+            depth += 1 if value == '{' else -1
+            if depth < 0:
+                return None
+        elif code == 1005 and not depth:
+            handles.add(value)
+    record = None if depth else source_record(entity)
+    if record:
+        role = record[0]
+        if (role in ('XPI', 'XPF') and len(handles) != 1) or (role == 'PFL' and '0' in handles):
+            return role, set(), record[2]
+    return record
+
+
+def flag_reference(document, flag, items, references):
+    """An AutoFLOW cross-sheet flag and its printed reference must identify each other."""
+    if flag is None or not re.fullmatch(r'S?FLAG[12]?-(?:IN|OUT)-C', flag.dxf.name, re.I):
+        return None
+    flag_record = checked_record(flag)
+    if not flag_record or flag_record[0] != 'PFL':
+        return None
+    labels = flag_record[1] & references
+    if len(labels) != 1:
+        return None
+    # Some flags also own a FROM/TO description. Its distinct native role must
+    # be confirmed before treating the remaining XPF field as the sole drawing link.
+    for peer in flag_record[1] - labels:
+        note = document.entitydb.get(peer)
+        if (note is None or note.dxf.owner != flag.dxf.owner
+                or checked_record(note) != ('XNE', {flag.dxf.handle}, flag_record[2])):
+            return None
+    label = next(iter(labels))
+    item = items.get(label)
+    if not item or item['entity'] not in ('TEXT', 'MTEXT'):
+        return None
+    field = document.entitydb.get(label)
+    if field is None or field.dxftype() != item['entity'] or field.dxf.owner != flag.dxf.owner:
+        return None
+    if checked_record(field) != ('XPF', {flag.dxf.handle}, flag_record[2]):
+        return None
+    text = field.plain_text().strip()
+    if not text or not any(text == value.strip() for value in item.get('texts', ())):
+        return None
+    return label
+
+
 def records(document,items,excluded):
     if document is None:return {}
     return {h:r for h in items if h not in excluded and (r:=source_record(document.entitydb.get(h)))}

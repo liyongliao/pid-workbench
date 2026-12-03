@@ -16,7 +16,7 @@ from loose_symbols import circle_members, instrument_outline
 from management import write_json
 from prp_annotations import field_role,legend_notes
 
-VERSION = 16
+VERSION = 17
 SIZE = r'(?:\d+(?: \d+/\d+|/\d+)?)["″＂”]'
 VALVE_MARK = re.compile(rf'(?:{SIZE}\s*(?:[A-Z]{{1,3}}\d[A-Z0-9]{{1,8}}|[A-Z]\d+[A-Z]?-\d+[A-Z]+)?|FB|RB)', re.I)
 FUNCTION = re.compile(r'(?:P[DIRTGSAC]+|T[IRESTCA]+|F[ITCSQAE]+|L[ITGACS]+|PCV|FCV|LCV|TCV|HS|XL|XA|UA|TW|FE|RO|FAL|FAH)(?:[- ]?\d{2,6}[A-Z]?)?', re.I)
@@ -139,7 +139,11 @@ def index_drawing(data, document=None, compact_types=None):
             role=source_role(handle)
             fitting=fittings[block]
             if block in circle_blocks and role=='VLV':marked_circles.add(handle)
-            if gates[block] and role in ('','VLV'):
+            reference=autoflow.flag_reference(document,cad,items,excluded) if role=='PFL' else None
+            if reference:
+                add(item,'跨图接口',' '.join(items[reference]['texts']).strip(),'AutoFLOW PFL 接口与 XPF 图号文字双向互指')
+                objects[handle]['referenceHandle']=reference
+            elif gates[block] and role in ('','VLV'):
                 add(item,'阀门','闸阀','原块 VAVLE G F 的两个法兰和闭合空心阀体与盖章闸阀图形一致')
                 untagged_gates.add(handle)
             elif fitting and (role==fitting[0] or (not role and block.upper() in ('CONR-C','SPACER1-C','WEC-C'))):

@@ -13,6 +13,36 @@ def label(handle, text, x, y):
 
 
 class SheetObjectTests(unittest.TestCase):
+    def test_prp_flag_uses_the_existing_reference_only_when_both_cad_handles_agree(self):
+        import ezdxf
+        doc = ezdxf.new()
+        app = 'JB-AFLOW-TEST'
+        doc.appids.new(app)
+        name = 'FLAG2-IN-C'
+        doc.blocks.new(name).add_line((0, 0), (2, 0))
+        flag = doc.modelspace().add_blockref(name, (0, 0))
+        field = doc.modelspace().add_text('DD-DWG-PRP-PR-2506')
+        h, f = flag.dxf.handle, field.dxf.handle
+        data = {'platform': 'PRP', 'items': [block(h, 0, 0, name=name), label(f, field.dxf.text, 0, 0)],
+                'references': [{'handle': f}]}
+        flag.set_xdata(app, [(1000, 'PFL'), (1005, f)])
+        field.set_xdata(app, [(1000, 'XPF'), (1005, h)])
+        result = index_drawing(data, doc)
+        self.assertEqual(result['objects'][h]['referenceHandle'], f)
+        self.assertEqual(result['objects'][h]['title'], field.dxf.text)
+        self.assertNotIn(f, result['owners'])
+        note = doc.modelspace().add_text('FROM COLLECTION HEADER')
+        flag.set_xdata(app, [(1000, 'PFL'), (1005, f), (1005, note.dxf.handle)])
+        self.assertNotIn('referenceHandle', index_drawing(data, doc)['objects'][h])
+        note.set_xdata(app, [(1000, 'XNE'), (1005, h)])
+        self.assertEqual(index_drawing(data, doc)['objects'][h]['referenceHandle'], f)
+        for peers in [[(1005, h), (1005, '0')], [(1002, '{'), (1005, h), (1002, '}')], []]:
+            field.set_xdata(app, [(1000, 'XPF'), *peers])
+            self.assertNotIn('referenceHandle', index_drawing(data, doc)['objects'][h])
+        field.set_xdata(app, [(1000, 'XPF'), (1005, h)])
+        data['items'][1]['texts'] = ['DD-DWG-PRP-PR-9999']
+        self.assertNotIn('referenceHandle', index_drawing(data, doc)['objects'][h])
+
     def test_neighbours_keep_distinct_ids_and_leave_ambiguous_labels_free(self):
         items = [block('A',0,0),block('B',12,0),label('1','4"BE8EJFI',0,6),
                  label('2','4"BE8EJFI',12,6),label('3','FB',6,-4),
