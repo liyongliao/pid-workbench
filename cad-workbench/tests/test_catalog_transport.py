@@ -81,3 +81,28 @@ class CatalogTransportTests(unittest.TestCase):
         for offer, expected, encoding in [('gzip', packed, 'gzip'), ('gzip;q=0', raw, None)]:
             status, body, headers = managed.request(path, cookie=cookie, headers={'Accept-Encoding': offer})
             self.assertEqual((status, body, headers['Content-Encoding']), (200, expected, encoding))
+
+    def test_versioned_drawing_representations_follow_the_requested_source_revision(self):
+        from test_managed import Services
+        managed = Services()
+        self.addCleanup(managed.close)
+        cookie = managed.setup()
+        variants = []
+        for generation in ('first', 'second'):
+            raw = ('<svg>' + generation * 600 + '</svg>').encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            folder = managed.vault.view(generation) / 'output' / 'sheet'
+            folder.mkdir(parents=True)
+            (folder / 'original.svg').write_bytes(raw)
+            with managed.vault.transaction() as db:
+                db.execute('INSERT INTO assets VALUES(?,?,?,?)', ('sheet', 'original.svg', digest, generation))
+            variants.append(('/output/sheet/original.svg?asset=' + digest, raw))
+        for url, raw in [*variants, variants[0]]:
+            status, packed, headers = managed.request(url, cookie=cookie, headers={'Accept-Encoding': 'gzip'})
+            self.assertEqual((status, gzip.decompress(packed)), (200, raw))
+            self.assertEqual(headers['Vary'], 'Cookie, Accept-Encoding')
+            status, body, _ = managed.request(url, cookie=cookie, headers={'If-None-Match': headers['ETag']})
+            self.assertEqual((status, body), (304, b''))
+            self.assertEqual(managed.request(url, cookie=cookie, headers={'Accept-Encoding': 'identity'})[:2], (200, raw))
+            self.assertEqual(managed.request(url, cookie=cookie, headers={'Accept-Encoding': '*;q=0'})[0], 406)
+            self.assertEqual(managed.request(url, headers={'If-None-Match': headers['ETag']})[0], 401)

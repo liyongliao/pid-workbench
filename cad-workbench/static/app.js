@@ -292,9 +292,14 @@ window.addEventListener('hashchange',()=>{
 });
 window.addEventListener('pagehide',()=>{const entry=currentReader();if(entry&&!readerIntent&&!rollbackKey)storeReader(entry)});
 
-const svgMemory=new Map();
+const svgMemory=new Map(),svgTextLimit=8*1024*1024; // UTF-16 code units across recent sheets.
+// Only the current sheet retains its two mounted/previously mounted language views.
+let displayedDrawing=null;
+const languageViews=new Map();
 async function readDrawingSvg(data,mode){
  const asset=data.assets?.[mode],url='/output/'+data.id+'/'+mode+'.svg'+(asset?'?asset='+encodeURIComponent(asset):'');
+ const saved=languageViews.get(mode);
+ if(displayedDrawing===data&&asset&&saved?.asset===asset)return saved.svg;
  let text=svgMemory.get(url);
  if(!text){
   const response=await fetch(url);if(response.status===401)loginRedirect();
@@ -304,7 +309,15 @@ async function readDrawingSvg(data,mode){
  const xml=new DOMParser().parseFromString(text,'image/svg+xml'),svg=xml.documentElement;
  if(svg.localName!=='svg'||svg.namespaceURI!=='http://www.w3.org/2000/svg'||xml.getElementsByTagName('parsererror').length)
   throw Error('矢量文件格式异常');
- if(asset){svgMemory.set(url,text);while(svgMemory.size>8)svgMemory.delete(svgMemory.keys().next().value)}
+ if(asset&&text.length<=svgTextLimit){
+  svgMemory.delete(url);svgMemory.set(url,text);
+  let total=0;
+  for(const value of svgMemory.values())total+=value.length;
+  while(svgMemory.size>8||total>svgTextLimit){
+   const oldest=svgMemory.keys().next().value;
+   total-=svgMemory.get(oldest).length;svgMemory.delete(oldest);
+  }
+ }
  return svg;
 }
 function installDrawingSvg(inner,keepView){
@@ -314,15 +327,41 @@ function installDrawingSvg(inner,keepView){
  for(const mode of ['chinese','original']){
   const button=$('#'+mode+'Mode');button.classList.toggle('selected',S.mode===mode);button.setAttribute('aria-pressed',String(S.mode===mode));
  }
- const refs=new Set(S.drawing.references.map(r=>r.handle));
- S.pathsByHandle=new Map();
- for(const path of inner.querySelectorAll('[data-handle]')){
-  const handle=path.dataset.handle;if(refs.has(handle))path.dataset.ref='true';
-  if(!S.pathsByHandle.has(handle))S.pathsByHandle.set(handle,[]);
-  S.pathsByHandle.get(handle).push(path)
+ if(displayedDrawing!==S.drawing){
+  displayedDrawing=S.drawing;languageViews.clear();
  }
- S.sheetFrame=cadSheetFrame(inner);
- if(keepView&&S.view)setView([...S.view]);else fitView();renderHitAreas();Linked.bind(S.drawing,S.pathsByHandle);renderSelection();}
+ const asset=S.drawing.assets?.[S.mode],saved=languageViews.get(S.mode);
+ if(saved?.svg===inner){
+  S.pathsByHandle=saved.paths;S.sheetFrame=saved.frame;
+ }else{
+  const refs=new Set(S.drawing.references.map(r=>r.handle));
+  S.pathsByHandle=new Map();
+  for(const path of inner.querySelectorAll('[data-handle]')){
+   const handle=path.dataset.handle;if(refs.has(handle))path.dataset.ref='true';
+   if(!S.pathsByHandle.has(handle))S.pathsByHandle.set(handle,[]);
+   S.pathsByHandle.get(handle).push(path)
+  }
+  S.sheetFrame=cadSheetFrame(inner);
+ }
+ if(keepView&&S.view)setView([...S.view]);else fitView();
+ if(saved?.svg===inner){
+  S.itemsByHandle=saved.items;S.objectBounds=saved.bounds;
+  S.focusBounds=saved.focus;S.hotspotHandles=saved.hotspots;
+  const fragment=document.createDocumentFragment();
+  for(const hit of saved.hits)fragment.append(hit);
+  $('#hitAreas').replaceChildren(fragment);
+ }else{
+  renderHitAreas();
+  // Native exports have fixed path geometry. Other SVGs may depend on fonts,
+  // external references or animation and need fresh measurements on each mount.
+  if(asset&&!inner.querySelector(':not(svg,defs,style,rect,g,path),[transform],[style*="transform"],[style*="d:"]')&&
+     ![...inner.querySelectorAll('style')].some(style=>/@|(?:^|[;{])\s*(?:d|transform|animation)\s*:/i.test(style.textContent))){
+   languageViews.set(S.mode,{asset,svg:inner,paths:S.pathsByHandle,frame:S.sheetFrame,
+    items:S.itemsByHandle,bounds:S.objectBounds,focus:S.focusBounds,hotspots:S.hotspotHandles,hits:Array.from($('#hitAreas').children)});
+  }else languageViews.delete(S.mode);
+ }
+ Linked.bind(S.drawing,S.pathsByHandle);renderSelection();
+}
 function setView(v){S.view=v;$('#viewport').setAttribute('viewBox',v.join(' '));$('#zoomValue').textContent=Math.round(S.fit[2]/v[2]*100)+'%';CandidateComparison.rescale(v)}
 function fitBounds(){const rect=$('#canvas').getBoundingClientRect(),ratio=rect.width/Math.max(rect.height,1),[sx,sy,w,h]=S.sheetFrame||S.drawing.viewBox;let vw=w*1.055,vh=vw/ratio;if(vh<h*1.08){vh=h*1.08;vw=vh*ratio}return [sx+(w-vw)/2,sy+(h-vh)/2,vw,vh]}
 function fitView(){if(!S.drawing||!$('#canvas').clientWidth||!$('#canvas').clientHeight)return;S.fit=fitBounds();setView([...S.fit]);S.canvasSize=[$('#canvas').clientWidth,$('#canvas').clientHeight];}

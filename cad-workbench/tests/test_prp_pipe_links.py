@@ -79,6 +79,24 @@ class SourcePipeTests(unittest.TestCase):
         self.items[0]['texts'] = [self.label.dxf.text]
         self.assertEqual(extract(self.doc, self.items)['labels'], {})
 
+    def test_printed_sizes_keep_their_handles_without_assigning_a_pipe_bore_or_number(self):
+        small = self.add(self.model.add_text('1 1/2"', dxfattribs={'layer': 'AS_LAB'}))
+        large = self.add(self.model.add_text('2"', dxfattribs={'layer': 'AS_LAB'}))
+        spec = self.add(self.model.add_text('2"BA8ERFI', dxfattribs={'layer': 'AS_LAB'}))
+        note = self.add(self.model.add_text('1"', dxfattribs={'layer': 'OTHER'}))
+        for label in (small, large, spec, note):
+            self.tag(label, 'XPI', [self.pipe])
+        self.tag(self.pipe, 'PMA:UTILITYLINE', [small, large, spec, note])
+        result = extract(self.doc, self.items)
+        segment = self.pipe.dxf.handle
+        self.assertEqual(result['segmentSizes'], {segment: [small.dxf.handle, large.dxf.handle]})
+        self.assertEqual(result['sizeLabels'][small.dxf.handle], {'text': '1 1/2"', 'segment': segment})
+        self.assertEqual(result['segments'], {})
+        self.assertEqual(result['labels'], {})
+        self.tag(self.pipe, 'PMA:UTILITYLINE', [large])
+        self.items[-3]['texts'] = ['4"']
+        self.assertEqual(extract(self.doc, self.items)['sizeLabels'], {})
+
     def test_shorter_than_native_stroke_does_not_supply_a_3d_pipe(self):
         self.pipe.set_points([(4., 9.), (4.000004, 9.)])
         self.pipe.dxf.const_width = .8

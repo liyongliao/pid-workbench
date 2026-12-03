@@ -11,6 +11,7 @@ from pipe_locations import normal
 from prp_pipe_arrows import evidence
 
 NUMBER = re.compile(r'(?:(?:DN)?\d+(?: \d+/\d+|/\d+)?"?|X")-[A-Z][A-Z0-9]{0,3}-(?:\d+-)?\d+-[A-Z]\d[A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*')
+INCH_SIZE = re.compile(r'(?:[1-9]\d*(?: [1-9]\d*/[1-9]\d*)?|[1-9]\d*/[1-9]\d*)"')
 PIPE_ROLES = {'PMA:MAINPROCESSLINE', 'PMA:UTLITYLINE', 'PMA:UTILITYLINE'}
 _LOCKS = tuple(Lock() for _ in range(4))
 
@@ -80,7 +81,7 @@ def centerline(entity):
 
 def extract(document, items):
     items = {i['handle']: i for i in items}
-    labels, pipes = {}, {}
+    labels, sizes, pipes = {}, {}, {}
     for entity in document.modelspace():
         h = entity.dxf.handle
         item = items.get(h)
@@ -93,26 +94,45 @@ def extract(document, items):
         if role == 'XPI' and entity.dxftype() in ('TEXT', 'MTEXT'):
             text = entity.plain_text().strip()
             key = normal(text)
-            if NUMBER.fullmatch(key) and any(normal(t) == key for t in item.get('texts', ())):
+            if not any(normal(t) == key for t in item.get('texts', ())):
+                continue
+            if NUMBER.fullmatch(key):
                 labels[h] = (text, peers, app)
+            elif entity.dxf.layer.upper() == 'AS_LAB' and INCH_SIZE.fullmatch(key):
+                sizes[h] = (text, peers, app)
         elif role in PIPE_ROLES:
             pipes[h] = (peers, app, entity)
-    claimants = defaultdict(list)
-    for h, (_, peers, app) in labels.items():
-        if len(peers) == 1:
+    def reciprocal(fields):
+        claimants = defaultdict(list)
+        for h, (_, peers, app) in fields.items():
+            if len(peers) != 1:
+                continue
             target = next(iter(peers))
             pipe = pipes.get(target)
             if pipe and pipe[1] == app and h in pipe[0]:
                 claimants[target].append(h)
+        return claimants
+
     segments, geometry = {}, {}
     by_label = {}
-    for target, handles in claimants.items():
+    for target, handles in reciprocal(labels).items():
         if len({normal(labels[h][0]) for h in handles}) == 1 and (curve := centerline(pipes[target][2])):
             geometry[target] = curve
             segments[target] = handles
             by_label.update((h, target) for h in handles)
     directions = evidence(document, items, checked_record, PIPE_ROLES, geometry, centerline)
-    return {**directions, 'available': True, 'labels': {h: {'text': text, 'segment': by_label.get(h)}
+    # These are literal dimensions annotated on this segment. Different values may
+    # coexist there. A label alone cannot establish the bore of a valve or line.
+    size_labels, segment_sizes = {}, {}
+    for target, handles in reciprocal(sizes).items():
+        curve = geometry.get(target) or directions['directionSegments'].get(target, {}).get('geometry') or centerline(pipes[target][2])
+        if curve:
+            segment_sizes[target] = handles
+            for h in handles:
+                size_labels[h] = {'text': sizes[h][0], 'segment': target}
+                if curve.get('short'):
+                    size_labels[h]['short'] = True
+    return {**directions, 'sizeLabels': size_labels, 'segmentSizes': segment_sizes, 'available': True, 'labels': {h: {'text': text, 'segment': by_label.get(h)}
                                           for h, (text, _, _) in labels.items()}, 'segments': segments, 'geometry': geometry}
 
 

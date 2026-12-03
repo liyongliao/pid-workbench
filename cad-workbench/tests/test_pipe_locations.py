@@ -9,7 +9,7 @@ class PipeLocationsTests(unittest.TestCase):
         label = '1/2"-AI-4-018-A6'
         numbered = {'handle': 'N', 'entity': 'INSERT', 'attributes': [{'key': 'LN_TAG', 'value': label}]}
         mentioned = {'handle': 'T', 'texts': ['保留管线 '+label+' 接口']}
-        partial = {'handle': 'X', 'texts': [label+'-PP', '11/2"-AI-4-018-A6']}
+        partial = {'handle': 'X', 'texts': [label+'-PP', '11/2"-AI-4-018-A6', '接 1 '+label]}
         docs = [{'id': name, 'team': team, 'platform': platform, 'code': code, 'title': name,
                  'references': [], 'search': label} for name, team, platform, code in (
                     ('a', '工艺', 'PRP', 'DD-DWG-PRP-PR-101'),

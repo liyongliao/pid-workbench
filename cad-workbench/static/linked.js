@@ -11,6 +11,7 @@ const Linked=(()=>{
  let pipeLinks=null,pipeRequest=null,pipeModule=null,previewPipe=null,pipeReturnMode=null;
  function needsPipeLinks(item){
   return draw?.platform==='PRP'&&(PidScene.prpPipeNumber(item)||
+   item?.layer==='AS_LAB'&&/^(TEXT|MTEXT)$/.test(item.entity)&&item.texts?.length===1&&PidLegend.isSize(item.texts[0])||
    item?.entity==='INSERT'&&item.layer==='AS_PIPE'&&/^ARROW2(?:-C)?$/i.test(item.block)||
    item?.layer==='AS_PIPE'&&/^(LINE|LWPOLYLINE|POLYLINE)$/.test(item.entity))
  }
@@ -466,6 +467,7 @@ const Linked=(()=>{
  }
  el('sheetView').onchange=e=>render?.reset(Number(e.target.value));
  function loading(){
+  for(const marker of drawingMarkers)marker.classList.remove('linked-highlight');
   el('oldSheetAssets')?.remove();el('prpPipeSource')?.remove();el('returnPipeAssembly')?.remove();previewPipe=null;pipeReturnMode=null;pipeLinks=null;pipeRequest=null;
   ++sequence;++recordsVersion;needsScene=true;autoModelAvailable=false;pathStart=null;traceHandle=null;el('sheetView').hidden=true;compare=false;reviewCamera=null;preview=null;
   el('sheetReview').hidden=true;el('modelBasis').hidden=true;el('modelBasis').open=false;

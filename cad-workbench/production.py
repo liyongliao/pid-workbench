@@ -122,7 +122,7 @@ class Request(server.Handler):
                 row=db.execute("SELECT generation FROM assets WHERE drawing=? AND name=? AND digest=?",(*parts[2:],digest)).fetchone()
             if not row:return self.send({"error":"图纸版本不存在"},404)
             file=store.view(row[0])/"output"/parts[2]/parts[3]
-            return self.cached((path,digest),file.read_bytes,"image/svg+xml")
+            return self.cached((path,digest),file.read_bytes,"image/svg+xml",gzip_variant=(file,digest))
         if path=="/api/admin/nwd-import":
             if self.session['role']!='admin':return self.send({'error':'仅管理员可查看导入任务'},403)
             from model_imports import status
@@ -178,8 +178,9 @@ def application(env,start_response):
             from native_models import serve
             return serve(req,env,start_response,store.root,path)
         model_asset=req.path.partition("?")[0] in ("/api/models/overview","/api/models/palette","/api/models/detail","/api/models/nearby","/api/models/objects")
-        if req.command=="GET" and (model_asset or path.startswith(("/api/nwd/", "/project-legends/"))):
-            # Immutable model geometry can be served while drawings and drafts are in use.
+        versioned_svg=path.startswith("/output/") and "asset=" in req.path
+        if req.command=="GET" and (versioned_svg or model_asset or path.startswith(("/api/nwd/", "/project-legends/"))):
+            # Version-addressed files can be served while drawings and drafts are in use.
             if req.authorize():req.get()
             start_response(f"{req.status} {http.HTTPStatus(req.status).phrase}",req.fields)
             if req.file_body is not None:

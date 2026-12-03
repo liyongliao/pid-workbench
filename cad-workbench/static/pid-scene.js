@@ -6,7 +6,7 @@ const PidScene = (() => {
  function prpPipeNumber(item){
   if(!/^(TEXT|MTEXT)$/.test(item?.entity))return null;
   const pattern=/^(?:(?:DN)?\d+(?: \d+\/\d+|\/\d+)?"?|X")-[A-Z][A-Z0-9]{0,3}-(?:\d+-)?\d+-[A-Z]\d[A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*$/;
-  return (item.texts||[]).find(text=>pattern.test(text.normalize('NFKC').trim().toUpperCase().replace(/[“”″]/g,'"').replace(/[–—‐‑]/g,'-').replace(/\s*-\s*/g,'-').replace(/\s+/g,' ')))
+  return (item.texts||[]).find(text=>pattern.test(text.replace(/[“”″]/g,'"').normalize('NFKC').trim().toUpperCase().replace(/[–—‐‑]/g,'-').replace(/\s*-\s*/g,'-').replace(/\s+/g,' ')))
  }
  function identify(i) {
   const b=(i.block||'').toUpperCase(), tag=i.tag||'', name=i.name||'';

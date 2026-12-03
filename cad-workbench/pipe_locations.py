@@ -47,7 +47,9 @@ def find(manager, origin, raw):
     current = manager.catmap[origin]
     if not current.get('team') or current.get('platform') in (None, '', '未知', '未识别', '未分类'):
         return {'number': number, 'drawings': []}
-    pattern = re.compile(r'(?<![A-Z0-9"\-/])' + re.escape(number) + r'(?![A-Z0-9"\-/])')
+    # A standalone fractional size cannot start inside a larger mixed-inch size.
+    fraction_boundary = r'(?<!\d )' if re.match(r'\d+/', number) else ''
+    pattern = re.compile(fraction_boundary + r'(?<![A-Z0-9"\-/])' + re.escape(number) + r'(?![A-Z0-9"\-/])')
     rows = []
     code_groups = {}
     for doc in manager.catalog:

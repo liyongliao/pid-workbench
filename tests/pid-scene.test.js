@@ -390,6 +390,7 @@ test('printed PRP pipe identifiers need source handles, including placeholders a
  const paths=new Map([['near',[stroke('M 1 2 l 8 0',1,2,8,0)]],['actual',[stroke('M 1 9 l 8 0',1,9,8,0)]]]);
  const objects=scene.assemble({platform:'PRP',items},paths,frame);
  assert.equal(objects.get('number').linked.length,0);assert.equal(objects.get('draft').sourcePipeLabel,true);
+ assert.equal(scene.prpPipeNumber({entity:'TEXT',texts:['1″–N2–38051–A2AG']}),'1″–N2–38051–A2AG');
  assert.equal(scene.prpPipeNumber(items.at(-1)),undefined);assert.equal(objects.get('near').lineTags,undefined);
  const proof=fs.readFileSync(path.join(__dirname,'../cad-workbench/static/prp-pipe-links.js'));
  const {applyLinks,localPipe}=await import('data:text/javascript;base64,'+proof.toString('base64'));

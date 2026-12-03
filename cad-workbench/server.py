@@ -24,6 +24,10 @@ class Handler(BaseHTTPRequestHandler):
  def setup(self):
   super().setup();self.connection.settimeout(30)
  def log_message(self,*a):pass
+ def response_coding(self,length):
+  gzip_q,identity_q=compression_weights(','.join(self.headers.get_all('Accept-Encoding',[])))
+  if gzip_q>0 and (identity_q==0 or (gzip_q>=identity_q and length>1024)):return 'gzip'
+  return 'identity' if identity_q else None
  def send(self,data,code=200,ctype='application/json; charset=utf-8',filename=None,headers=None):
   if getattr(self,'defer_send',False):
    self.pending_response=(data,code,ctype,filename,headers);return
@@ -36,10 +40,10 @@ class Handler(BaseHTTPRequestHandler):
    vary=headers.get('Vary','')
    if not {'*','accept-encoding'}.intersection(v.strip().lower() for v in vary.split(',')):
     headers['Vary']=', '.join(filter(None,(vary,'Accept-Encoding')))
-   gzip_q,identity_q=compression_weights(','.join(self.headers.get_all('Accept-Encoding',[])))
-   if gzip_q>0 and (identity_q==0 or (gzip_q>=identity_q and len(data)>1024)):
+   coding=self.response_coding(len(data))
+   if coding=='gzip':
     data=gzip.compress(data,compresslevel=3,mtime=0);headers['Content-Encoding']='gzip'
-   elif identity_q==0:
+   elif coding is None:
     code,data,filename,headers=406,b'',None,{'Vary':headers['Vary']}
   self.send_response(code);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control',(headers or {}).get('Cache-Control','no-store'));self.send_header('X-Frame-Options','SAMEORIGIN' if self.path.split('?')[0]=='/nwd.html' else 'DENY');self.send_header('Referrer-Policy','same-origin');self.send_header('X-Content-Type-Options','nosniff')
   if self.command=='POST' and code>=400:
@@ -48,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
   for key,value in (headers or {}).items():
    if key!='Cache-Control':self.send_header(key,value)
   self.end_headers();self.wfile.write(data)
- def cached(self,revision,content,ctype):
+ def cached(self,revision,content,ctype,*,gzip_variant=None):
   # Authorization is checked in do_GET before evaluating any validator.
   etag='W/"'+hashlib.sha256(str(revision).encode()).hexdigest()+'"'
   headers={'Cache-Control':'private, no-cache, must-revalidate','ETag':etag,'Vary':'Cookie, Accept-Encoding'}
@@ -56,6 +60,12 @@ class Handler(BaseHTTPRequestHandler):
    self.send_response(304)
    for name,value in headers.items():self.send_header(name,value)
    self.end_headers();return
+  if gzip_variant:
+   source,digest=gzip_variant
+   if self.response_coding(source.stat().st_size)=='gzip':
+    from svg_transport import compressed
+    headers['Content-Encoding']='gzip'
+    self.send(compressed(source,digest),ctype=ctype,headers=headers);return
   body=content()
   if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
   self.send(body,ctype=ctype,headers=headers)
@@ -236,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
   if match[1] not in library.manifest:self.send({'error':'未找到图纸'},404);return
   from prp_pipe_links import source_key,read
   key=source_key(library,match[1])
-  self.cached(('prp-pipe-links-v3',key),lambda:read(key),'application/json; charset=utf-8')
+  self.cached(('prp-pipe-links-v4',key),lambda:read(key),'application/json; charset=utf-8')
  def drawing_query(self,library,id):
   if id not in library.manifest:self.send({'error':'未找到图纸'},404);return
   path=library.base/'output'/id/'drawing.json'
