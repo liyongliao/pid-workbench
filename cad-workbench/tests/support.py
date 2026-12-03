@@ -4,8 +4,9 @@ BASE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE))
 
 class Service:
- def __init__(self,converter=False):
+ def __init__(self,converter=False,*,prepare=None):
   self.temp=tempfile.TemporaryDirectory(prefix='pid-test-');self.root=Path(self.temp.name)/'library';self.root.mkdir();self.admin_password=secrets.token_urlsafe(20);self.viewer_password=secrets.token_urlsafe(20)
+  if prepare:prepare(self.root)
   with socket.socket() as s:s.bind(('127.0.0.1',0));self.port=s.getsockname()[1]
   env=dict(os.environ,PID_DATA_ROOT=str(self.root),PID_PORT=str(self.port),PID_HOST='127.0.0.1',PYTHONUTF8='1')
   if not converter:env.pop('PID_DWG_CONVERTER',None);env['PID_DISABLE_DWG_CONVERTER']='1'

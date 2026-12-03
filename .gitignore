@@ -59,8 +59,9 @@ cad-workbench/未提供的关联DWG清单.txt
 *.bin
 *.glb
 *.gltf
-*.nwd
-*.nwc
+*.[nN][wW][dD]
+*.[nN][wW][cC]
+*.[rR][vV][mM]
 *.sqlite*
 *.db
 *.gz

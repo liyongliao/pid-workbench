@@ -1,5 +1,6 @@
 """Publish verified whole-library generations. Web restarts never own CAD jobs."""
 from service_lock import acquire
+import contextlib
 import json
 import os
 import shutil
@@ -9,7 +10,8 @@ import threading
 import time
 from pathlib import Path
 
-from vault import Vault, clone
+from vault import Vault, clone, sha
+from drawing_uploads import prepared, prepare_managed, install_artifacts, merge, finish_record, parallelism, carry_geometry_cache
 from management import Manager, read_json, write_json
 from attribute_drafts import draft_owner, run
 from cad_runtime import converter_status, drawing_font
@@ -21,7 +23,8 @@ def capabilities():
         font=bool(drawing_font())
     except ValueError:
         font=False
-    return {"converter":info,"font":font,"ready":bool(font and info["available"])}
+    from workspace import VERSION
+    return {"converter":info,"font":font,"ready":bool(font and info["available"]),"workbenchVersion":VERSION}
 
 
 def restore_drawings(vault, stage, payload):
@@ -63,21 +66,39 @@ def execute(vault, job):
         stage=Path(attempt)/"library"
         clone(vault.view(job["parent"]),stage)
         write_json(stage/"data/manual-links.json",vault.overrides())
-        manager=Manager(stage,recovery=False)
-        manager.import_lock.acquire()
+        changed=None
         token=draft_owner.set(payload.get("owner",""))
         try:
             if job["kind"]=="rollback":
-                restore_drawings(vault,stage,payload)
-            else:
-                if job["kind"]=="upload":
-                    manager.run_import(job["id"])
-                    result=read_json(stage/"data/upload-jobs"/(job["id"]+".json"))
-                    if result["status"]=="complete":
-                        (stage/"uploads"/job["id"]/result["filename"]).unlink(missing_ok=True)
+                if payload.get("planeRelease"):
+                    from cad_plane_revision import restore
+                    restore(vault,stage,payload,job['parent'])
+                elif payload.get("glyphRelease"):
+                    from cad_glyph_revision import restore
+                    restore(vault,stage,payload)
                 else:
-                    run(manager,job["id"])
-                    result=read_json(stage/"data/attribute-batches"/job["id"]/"job.json")
+                    restore_drawings(vault,stage,payload)
+            elif job["kind"]=="glyphs":
+                from cad_glyph_revision import install
+                install(vault,stage,job)
+            elif job["kind"]=="plane":
+                from cad_plane_revision import install
+                install(vault,stage,job)
+            elif job["kind"]=="upload":
+                artifacts=prepared(vault.root,job['id'])
+                install_artifacts(artifacts,stage,job['id'])
+                changed=merge(stage,payload)
+                parent=vault.view(job['parent'])
+                carry_geometry_cache(vault,parent,stage,changed,job['id'])
+                from assembly_identity import record_append
+                record_append(vault,parent,stage,changed,job['id'])
+                finish_record(stage,payload)
+                (stage/"uploads"/job["id"]/payload["filename"]).unlink(missing_ok=True)
+            else:
+                manager=Manager(stage,recovery=False)
+                manager.import_lock.acquire()
+                run(manager,job["id"])
+                result=read_json(stage/"data/attribute-batches"/job["id"]/"job.json")
                 if result["status"]!="complete":
                     logs=vault.root/"logs"
                     logs.mkdir(exist_ok=True)
@@ -87,13 +108,19 @@ def execute(vault, job):
                     raise ValueError(result["message"])
         finally:
             draft_owner.reset(token)
+        # Readers can open the PRP catalog immediately after this revision goes live.
+        from drawing_marks import load_marks
+        for record in read_json(stage/"data/manifest.json",[]):
+            if record["id"] in payload["affected"] and record["platform"]=="PRP":
+                path=stage/"output"/record["id"]/"drawing.json"
+                load_marks(stage,record,vault.root,sha(path))
         # A killed worker may leave a fully staged generation without a committed pointer.
         if destination.exists():
             shutil.rmtree(destination)
         destination.parent.mkdir(exist_ok=True)
         stage.rename(destination)
         try:
-            vault.commit(job,destination)
+            vault.commit(job,destination,changed)
         except Exception:
             # A failed pointer transaction must not grow subsequent backups with an unused revision.
             if vault.head()!=job["id"]:
@@ -102,6 +129,7 @@ def execute(vault, job):
 
 
 def serve(vault):
+    vault.wait_for_writer=True
     lock=acquire(vault.root/".worker.lock")
     from model_imports import worker as import_models
     threading.Thread(target=import_models,args=(vault.root,),daemon=True).start()
@@ -130,19 +158,66 @@ def serve(vault):
                 db.execute("INSERT OR REPLACE INTO heartbeat VALUES(1,?,?)",(time.time(),json.dumps(status)))
             time.sleep(5)
     threading.Thread(target=heartbeat,daemon=True).start()
-    while True:
+    # The process owns the vault worker lock. An interrupted preparation gets a
+    # fresh isolated workspace. An already verified bundle survives requeues.
+    with vault.transaction() as db:
+        db.execute("UPDATE jobs SET status='queued',message='正在恢复导入任务' WHERE kind='upload' AND status IN ('processing','publishing')")
+    for _ in range(parallelism()):
+        threading.Thread(target=prepare_loop,args=(vault,),daemon=True).start()
+    query="""SELECT * FROM jobs WHERE
+        (kind='upload' AND status='ready') OR (kind!='upload' AND status IN ('queued','processing'))
+        ORDER BY rowid LIMIT 1"""
+    for _ in poll_queue(vault,query,.25):
         with vault.transaction() as db:
-            job=vault.active(db)
-            if job:db.execute("UPDATE jobs SET status='processing',message='正在准备、转换和校验' WHERE id=?",(job["id"],))
-        if not job:
-            time.sleep(.4)
-            continue
+            job=db.execute(query).fetchone()
+            if job:
+                if job['kind']=='upload':
+                    # Append to the *current* head only after conversion. Other
+                    # successful imports may have published during preparation.
+                    parent=db.execute("SELECT generation FROM head WHERE id=1").fetchone()[0]
+                    db.execute("UPDATE jobs SET parent=?,status='publishing',message='正在发布图纸与关联' WHERE id=?",(parent,job['id']))
+                else:
+                    db.execute("UPDATE jobs SET status='processing',message='正在准备、转换和校验' WHERE id=?",(job['id'],))
+                job=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        if not job:continue
         try:
             execute(vault,job)
         except Exception as exc:
+            fail_job(vault,job,str(exc))
+        finally:
+            if job['kind']=='upload':shutil.rmtree(prepared(vault.root,job['id']),ignore_errors=True)
+
+
+def fail_job(vault,job,message):
+    with vault.transaction() as db:
+        db.execute("UPDATE jobs SET status='failed',message=? WHERE id=? AND status!='complete'",(message,job['id']))
+    print('任务失败',job['id'],message,file=sys.stderr,flush=True)
+
+
+def poll_queue(vault,query,interval):
+    # A WAL reader can observe the queue without reserving a writer. The caller claims
+    # the job under BEGIN IMMEDIATE after any work appears, allowing competing workers.
+    with contextlib.closing(vault.connect()) as reader:
+        while True:
+            if reader.execute(query).fetchone():yield
+            else:time.sleep(interval)
+
+
+def prepare_loop(vault):
+    query="SELECT * FROM jobs WHERE kind='upload' AND status='queued' ORDER BY rowid LIMIT 1"
+    for _ in poll_queue(vault,query,.3):
+        with vault.transaction() as db:
+            job=db.execute(query).fetchone()
+            if job:
+                db.execute("UPDATE jobs SET status='processing',message='正在转换 CAD 并回读校验' WHERE id=?",(job['id'],))
+        if not job:continue
+        try:
+            prepare_managed(vault,json.loads(job['payload']))
             with vault.transaction() as db:
-                db.execute("UPDATE jobs SET status='failed',message=? WHERE id=?",(str(exc),job["id"]))
-            print("任务失败",job["id"],str(exc),file=sys.stderr,flush=True)
+                db.execute("UPDATE jobs SET status='ready',message='已通过 CAD 校验，等待顺序发布' WHERE id=?",(job['id'],))
+        except Exception as exc:
+            fail_job(vault,job,str(exc))
+
 
 if __name__=="__main__":
     serve(Vault(os.environ["PID_VAULT"]))

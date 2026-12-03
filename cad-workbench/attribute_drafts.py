@@ -24,9 +24,9 @@ def overlay_info(manager,info):
 
 def jobs(base):return sorted([read_json(p) for p in (base/'data/attribute-batches').glob('*/job.json')],key=lambda j:j['createdAt'],reverse=True)
 def active(base):return any(j['status'] not in ('complete','failed') for j in jobs(base))
-def summary(manager):
- rows=list(drafts(manager.base)['blocks'].values())
- return {'counter':drafts(manager.base)['counter'],'blocks':[dict(drawing=r['drawing'],handle=r['handle'],code=manager.catmap.get(r['drawing'],{}).get('code',r['drawing']),revision=r['revision'],updatedAt=r['updatedAt'],attributes=r['attributes']) for r in rows],'drawingCount':len({r['drawing'] for r in rows}),'blockCount':len(rows),'jobs':jobs(manager.base)[:20]}
+def summary(manager,limit=20):
+ pending=drafts(manager.base);rows=list(pending['blocks'].values())
+ return {'counter':pending['counter'],'blocks':[dict(drawing=r['drawing'],handle=r['handle'],code=manager.catmap.get(r['drawing'],{}).get('code',r['drawing']),revision=r['revision'],updatedAt=r['updatedAt'],attributes=r['attributes']) for r in rows],'drawingCount':len({r['drawing'] for r in rows}),'blockCount':len(rows),'jobs':manager.batch_jobs.rows(limit=limit)}
 
 def save(manager,data):
  from attribute_editor import normalize

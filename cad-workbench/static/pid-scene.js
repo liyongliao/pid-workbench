@@ -2,6 +2,12 @@
 const PidScene = (() => {
  const pipeLayer = /PROCESS|^AS_PIPE|^PIP(?:E|_|ING)|MAJORP|MINORP|^(?:MAJOR|MINOR)[ -]LINE|^0[12]-(?:MAJOR|MINOR)|主流程|次流程|工艺管|^LDL[123]A$|^SECONDARY$/i;
  const equipmentLayer = /^(EQP(?:_MAJ)?|EQUIP(?:MENT)?|EQU|AS_EQU|ZND-设备|05-equipment)$/i;
+ const indexedValves=new Map(Object.entries({'球阀':'ball','闸阀':'gate','截止阀':'globe','止回阀':'check','蝶阀':'butterfly','针阀':'needle','旋塞阀':'plugValve','控制阀':'actuated','压力控制阀':'actuated','开关阀':'actuated','安全阀':'psv'}));
+ function prpPipeNumber(item){
+  if(!/^(TEXT|MTEXT)$/.test(item?.entity))return null;
+  const pattern=/^(?:(?:DN)?\d+(?: \d+\/\d+|\/\d+)?"?|X")-[A-Z][A-Z0-9]{0,3}-(?:\d+-)?\d+-[A-Z]\d[A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*$/;
+  return (item.texts||[]).find(text=>pattern.test(text.normalize('NFKC').trim().toUpperCase().replace(/[“”″]/g,'"').replace(/[–—‐‑]/g,'-').replace(/\s*-\s*/g,'-').replace(/\s+/g,' ')))
+ }
  function identify(i) {
   const b=(i.block||'').toUpperCase(), tag=i.tag||'', name=i.name||'';
   const a=Object.fromEntries((i.attributes||[]).map(p=>[p.key,String(p.value||'').trim()]));
@@ -39,7 +45,32 @@ const PidScene = (() => {
   const b=nodes.map(p=>p.getBBox()), x=Math.min(...b.map(v=>v.x)),y=Math.min(...b.map(v=>v.y));
   return [x,y,Math.max(...b.map(v=>v.x+v.width))-x,Math.max(...b.map(v=>v.y+v.height))-y]
  }
- function strokes(path,convert) {
+ // Store native SVG coordinates only. Sheet framing and mutable model arrays
+ // are specific to the drawing that requests the samples.
+ const curveSamples=new Map(),curveBudget=512*1024,curveLimit=160;
+ let curveBytes=0;
+ function cachedCurve(path,d,length,count,endsOnly,indices,convert){
+  const key=count+'|'+Number(endsOnly)+'|'+length+'|'+d;
+  const bytes=key.length*2+indices.length*16+128;
+  if(bytes>curveBudget)return null;
+  let entry=curveSamples.get(key);
+  if(entry){
+   curveSamples.delete(key);
+  }else{
+   const xy=new Float64Array(indices.length*2);
+   indices.forEach((index,i)=>{
+    const p=path.getPointAtLength(length*index/count);xy[2*i]=p.x;xy[2*i+1]=p.y;
+   });
+   while(curveSamples.size>=curveLimit||curveBytes+bytes>curveBudget){
+    const oldest=curveSamples.keys().next().value;
+    curveBytes-=curveSamples.get(oldest).bytes;curveSamples.delete(oldest);
+   }
+   entry={xy,bytes};curveBytes+=bytes;
+  }
+  curveSamples.set(key,entry);
+  return indices.map((_,i)=>convert(entry.xy[2*i],entry.xy[2*i+1]));
+ }
+ function strokes(path,convert,endsOnly=false) {
   const d=path.getAttribute('d')||'';
   if(!d)return [];
   if(!/[achqstv]/i.test(d)){
@@ -59,10 +90,32 @@ const PidScene = (() => {
   }
   const length=path.getTotalLength(), count=Math.min(80,Math.max(4,Math.ceil(length*convert.scale/.24)));
   if(!length)return [];
-  return [Array.from({length:count+1},(_,j)=>{const p=path.getPointAtLength(length*j/count);return convert(p.x,p.y)})]
+  // An instrument leader uses only the endpoint and approach direction at each end.
+  const indices=endsOnly?[0,1,count-1,count]:Array.from({length:count+1},(_,j)=>j);
+  if(convert.cacheCurves&&count>=16&&d.length<curveBudget/2&&/[acqst]/i.test(d)&&
+     path.childElementCount===0&&!path.style.d&&!path.hasAttribute('pathLength')){
+   const points=cachedCurve(path,d,length,count,endsOnly,indices,convert);if(points)return [points];
+  }
+  return [indices.map(j=>{const p=path.getPointAtLength(length*j/count);return convert(p.x,p.y)})]
  }
- function cadRuns(nodes,convert,entity) {
-  const runs=nodes.flatMap(p=>strokes(p,convert));
+ // Long CAD splines used as possible instrument leaders need native arc-length
+ // evaluation only if an endpoint could reach a gauge or the preceding leader.
+ // The publisher emits one absolute move and explicit relative cubic segments.
+ function cubicAnchors(path,convert){
+  const d=path.getAttribute('d')||'';
+  if(!d.startsWith('M ')||!d.includes(' c '))return null;
+  const parts=d.trim().split(/\s+/);
+  if(parts.length<3||(parts.length-3)%7)return null;
+  const x=Number(parts[1]),y=Number(parts[2]);let endX=x,endY=y;
+  for(let i=3;i<parts.length;i+=7){
+   if(parts[i]!=='c')return null;
+   endX+=Number(parts[i+5]);endY+=Number(parts[i+6]);
+  }
+  return [x,y,endX,endY].every(Number.isFinite)?[convert(x,y),convert(endX,endY)]:null;
+ }
+ function cadRuns(nodes,convert,entity,endsOnly=false) {
+  const needAll=entity==='LINE'&&nodes.length>1;
+  const runs=nodes.flatMap(p=>strokes(p,convert,endsOnly&&!needAll));
   if(entity!=='LINE'||runs.length<2)return runs;
   // SVG dash segments belong to one straight CAD entity, including on equipment outlines.
   const flat=runs.flat(),a=flat[0],b=flat.at(-1),dx=b[0]-a[0],dz=b[2]-a[2],len=Math.hypot(dx,dz);
@@ -87,8 +140,30 @@ const PidScene = (() => {
   }
   if(ports.length===2&&Math.abs(ports[0].dx*ports[1].dx+ports[0].dz*ports[1].dz)<.025)return {center,ports}
  }
- function nearest(e,segments) {
-  return segments.map(s=>{
+ // Query nearby centerlines in sheet units. Long diagonal bounds stay in a small overflow list.
+ function segmentIndex(segments){
+  const cells=new Map(),overflow=[];
+  for(const segment of segments){
+   const {a,b}=segment;
+   const left=Math.floor(Math.min(a[0],b[0])/2),right=Math.floor(Math.max(a[0],b[0])/2);
+   const top=Math.floor(Math.min(a[2],b[2])/2),bottom=Math.floor(Math.max(a[2],b[2])/2);
+   if((right-left+1)*(bottom-top+1)>128){overflow.push(segment);continue}
+   for(let x=left;x<=right;x++)for(let z=top;z<=bottom;z++){
+    const key=x+','+z;
+    if(!cells.has(key))cells.set(key,[]);
+    cells.get(key).push(segment)
+   }
+  }
+  return (x,z,r)=>{
+   const hits=new Set(overflow);
+   for(let i=Math.floor((x-r)/2);i<=Math.floor((x+r)/2);i++)
+    for(let j=Math.floor((z-r)/2);j<=Math.floor((z+r)/2);j++)
+     for(const segment of cells.get(i+','+j)||[])hits.add(segment);
+   return [...hits]
+  }
+ }
+ function nearest(e,nearby,radius) {
+  return nearby(e.x,e.z,radius).map(s=>{
    const dx=s.b[0]-s.a[0],dz=s.b[2]-s.a[2],len=dx*dx+dz*dz;
    const t=len?Math.max(0,Math.min(1,((e.x-s.a[0])*dx+(e.z-s.a[2])*dz)/len)):0;
    const x=s.a[0]+dx*t,z=s.a[2]+dz*t;
@@ -160,6 +235,15 @@ const PidScene = (() => {
    if(objects.get(run.handle)?.family==='pipe')continue;
    edges.push(run)
   }
+  function directions(edge,near){
+   if(edge.anchors&&!edge.anchors.some(near))return [];
+   if(!edge.points){
+    edge.points=edge.sample()||[];
+    edge.reverse=[...edge.points].reverse();
+   }
+   return edge.points.length>=2?[edge.points,edge.reverse]:[];
+  }
+  const anchorMargin=.05;
   const terminals=[];
   for(const o of [...objects.values(),...airTubes]){
    if(o.family==='pipe'){
@@ -208,7 +292,10 @@ const PidScene = (() => {
    };
    const direct=terminals.filter(t=>enters(t.point,t.next));
    const starts=[];
-   for(const edge of edges)for(const direction of [edge.points,edge.reverse]){
+   // Allow a margin for SVG coordinate rounding, then validate the exact native
+   // endpoint and tangent in enters() before accepting the connection.
+   const nearGauge=p=>Math.abs(distance(p,center)-r)<Math.min(.19,Math.max(.06,r*.16))+anchorMargin;
+   for(const edge of edges)for(const direction of directions(edge,nearGauge)){
     if(enters(direction[0],direction[1]))starts.push({edge,direction})
    }
    if(direct.length===1&&!starts.length){
@@ -222,7 +309,7 @@ const PidScene = (() => {
     if(host?.ambiguous)break;
     if(host){g.tap={...host,evidence:[...used]};break}
     const next=[];
-    for(const e of edges)if(!used.has(e.handle))for(const path of [e.points,e.reverse])
+    for(const e of edges)if(!used.has(e.handle))for(const path of directions(e,start=>distance(start,p)<.036+anchorMargin))
      if(distance(path[0],p)<.036)next.push({edge:e,direction:path});
     if(next.length!==1)break;
     ({edge,direction}=next[0])
@@ -268,12 +355,12 @@ const PidScene = (() => {
    const candidate=closest(ends.filter(e=>tag.linked.includes(e.pipe.handle)),e=>score(e.end[0],e.end[2]),12,.65);
    if(!candidate||candidate.used)continue;
    candidate.used=true;
-   (candidate.pipe.offSheet??=[]).push({end:candidate.end,next:candidate.next,from:note.from,text:note.text,ref:ref.code})
+   (candidate.pipe.offSheet??=[]).push({end:candidate.end,next:candidate.next,from:note.from,text:note.text,ref:ref.code,refHandle:ref.handle})
   }
  }
- function assemble(data,paths,frame,recipe=null) {
+ function assemble(data,paths,frame,recipe=null,cacheCurves=false) {
   const [left,top,w,h]=frame, scale=100/w;
-  const xy=(x,y)=>[(x-left-w/2)*scale,1,(y-top-h/2)*scale];xy.scale=scale;
+  const xy=(x,y)=>[(x-left-w/2)*scale,1,(y-top-h/2)*scale];xy.scale=scale;xy.cacheCurves=cacheCurves;
   const objects=new Map(),segments=[],outlines=[],unmarked=[],leaders=[],airTubes=[],specs=new Map();
   const norm=s=>s.trim().toUpperCase().replace(/\s+/g,'');
   for(const i of data.items){
@@ -285,7 +372,19 @@ const PidScene = (() => {
    const nodes=(paths.get(i.handle)||[]).filter(p=>p.tagName.toLowerCase()==='path');
    const text=/^(TEXT|MTEXT)$/.test(i.entity)?(i.texts||[]).find(t=>specs.has(norm(t))):null;
    const spec=text?specs.get(norm(text)):null;
-   const type=spec?.type||identify(i);
+   const indexed=data.objectIndex?.objects?.[i.handle];
+   let type=spec?.type||identify(i);
+   const nativeNumber=data.platform==='PRP'&&prpPipeNumber(i);
+   if(nativeNumber)type=['管线标注',nativeNumber,'label'];
+   else if(indexed?.kind==='管线标注')type=['管线标注',indexed.title,'label'];
+   if(indexed?.kind==='阀门'){
+    const tag=indexed.tag||i.tag;
+    const safety=/^(?:[A-Z]+-)?(SDV|BDV|PSV)-?\d/i.exec(tag||'');
+    const native=type?.[0]==='阀门'?type[2]:null;
+    const family=native==='angle'?native:safety?.[1].toLowerCase()||
+     (['sdv','bdv','psv'].includes(native)?native:indexedValves.get(indexed.title)||native||'valve');
+    type=['阀门',tag||indexed.title+' '+i.handle,family]
+   }
    const unmarkedLine=/^(?:0|SYM|L[DP]L7A)$/i.test(i.layer)&&i.entity==='LINE';
    const leader=impulseLayer.test(i.layer)&&/^(LINE|LWPOLYLINE|POLYLINE)$/.test(i.entity);
    const airTube=i.entity==='LINE'&&/^PNEUMATIC_LDL7A$/i.test(i.layer);
@@ -296,7 +395,7 @@ const PidScene = (() => {
    if(cx<left||cx>left+w||cy<top||cy>top+h)continue;
    const [x,,z]=xy(cx,cy);
    const centerline=data.centerlines?.[i.handle];
-   const runs=nodes=>centerline?[centerline.map(p=>xy(...p))]:cadRuns(nodes,xy,i.entity);
+   const runs=(nodes,endsOnly=false)=>centerline?[centerline.map(p=>xy(...p))]:cadRuns(nodes,xy,i.entity,endsOnly);
    if(airTube){
     const paths=runs(ink);
     if(paths.length===1&&paths[0].length>=2)airTubes.push({handle:i.handle,kind:'管线',family:'pipe',label:'仪表气管',layer:i.layer,
@@ -305,18 +404,31 @@ const PidScene = (() => {
    }
    if(!type){
     if(unmarkedLine||leader){
-     const [run,...rest]=runs(ink);
+     const anchors=leader&&!unmarkedLine&&!centerline&&ink.length===1&&cubicAnchors(ink[0],xy);
+     if(anchors){
+      leaders.push({handle:i.handle,anchors,sample:()=>strokes(ink[0],xy,true)[0]});continue;
+     }
+     const [run,...rest]=runs(ink,leader&&!unmarkedLine);
      if(leader&&run&&!rest.length&&run.length>=2&&run[0]!==run.at(-1))
       leaders.push({handle:i.handle,points:run,reverse:[...run].reverse()});
      if(unmarkedLine&&run&&!rest.length&&run.length===2&&Math.hypot(run[0][0]-run[1][0],run[0][2]-run[1][2])<8)
       unmarked.push({a:run[0],b:run[1],handle:i.handle,layer:i.layer});
      continue
     }
-    if(i.entity!=='INSERT'&&ink.length)for(const pts of cadRuns(ink,xy,i.entity))outlines.push({pts,handle:i.handle});
+    if(i.entity!=='INSERT'&&ink.length){
+     const anchors=ink.length===1&&(b[2]||b[3])&&cubicAnchors(ink[0],xy);
+     if(anchors){
+      const a=xy(b[0],b[1]),z=xy(b[0]+b[2],b[1]+b[3]);
+      outlines.push({handle:i.handle,anchors,bounds:[Math.min(a[0],z[0]),Math.min(a[2],z[2]),Math.max(a[0],z[0]),Math.max(a[2],z[2])],
+       endpoint(side){const point=ink[0].getPointAtLength(side?ink[0].getTotalLength():0);return xy(point.x,point.y)},
+       sample:()=>strokes(ink[0],xy)[0]||[]});
+     }else for(const pts of cadRuns(ink,xy,i.entity))outlines.push({pts,handle:i.handle});
+    }
     continue
    }
    const [kind,label,family]=type;
    const e={handle:i.handle,kind,label,family,description:spec?.name||i.name,layer:i.layer,schedule:i.entity==='INSERT'&&!!i.attributes.find(a=>a.key==='EQ_TAG'),x,z,width:b[2]*scale,depth:b[3]*scale,paths:[],angle:0,linked:[]};
+   if(nativeNumber)e.sourcePipeLabel=true;
    if(family==='gauge'){
     e.symbol=i.entity==='INSERT';e.panel=/^(?:SDC-C|IB06S|TAG_IN2)$/i.test(i.block||'')
    }
@@ -334,14 +446,15 @@ const PidScene = (() => {
   placeEquipment(objects,outlines);
   const pipes=[...objects.values()].filter(e=>e.family==='pipe');
   recoverEditedBranches(objects,pipes,segments,unmarked);
+  const nearby=segmentIndex(segments);
   const node=p=>Math.round(p[0]*50)+','+Math.round(p[2]*50);
   const junctions=new Map();
   for(const pipe of pipes)for(const run of pipe.paths)for(const p of [run[0],run.at(-1)]){
    const k=node(p);if(!junctions.has(k))junctions.set(k,new Set());junctions.get(k).add(pipe)
   }
   for(const e of objects.values()){
-   if(e.family!=='label')continue;
-   const near=nearest(e,segments),first=near[0],alt=near.find(v=>v.s.e!==first?.s.e);
+   if(e.family!=='label'||e.sourcePipeLabel)continue;
+   const near=nearest(e,nearby,2.18),first=near[0],alt=near.find(v=>v.s.e!==first?.s.e);
    if(!first||first.d>2||alt&&alt.d-first.d<.18)continue;
    e.linked=[first.s.e.handle];first.s.e.lineTags??=[];first.s.e.lineTags.push(e.label)
   }
@@ -361,13 +474,13 @@ const PidScene = (() => {
   }
   for(const e of objects.values())if(e.family==='label'&&e.linked.length)e.linked=objects.get(e.linked[0]).run||e.linked;
   connectReferences(data,objects,pipes,junctions,xy);
-  connectSheet(objects,pipes,segments);
+  connectSheet(objects,pipes,nearby);
   mountPressureGauges(objects,segments,leaders,airTubes);
   // Overlay suggestions only after native pipe runs, valve sockets, instruments and equipment have been resolved.
-  if(recipe)enhance(objects,data,recipe,xy,frame,segments);
+  if(recipe)enhance(objects,data,recipe,xy,frame,nearby);
   return objects
  }
- function enhance(objects,data,recipe,xy,frame,segments){
+ function enhance(objects,data,recipe,xy,frame,nearby){
   const [left,top,w,h]=frame;
   const fittings=new Set(['cap','plug','reducer','flange','coupling','dampener','flowelement']);
   const matchedPumps=new Set(),captions=new Map();
@@ -403,7 +516,7 @@ const PidScene = (() => {
     }
    }
    if(fittings.has(family)||kind==='阀门'){
-    const snap=nearest(obj,segments),first=snap[0];
+    const snap=nearest(obj,nearby,1.18),first=snap[0];
     const radius=Math.min(1.1,Math.max(.23,Math.max(obj.width,obj.depth)*.55));
     if(!first||first.d>radius)continue;
     // Coincident collinear ends describe one axis. Other close axes are ambiguous.
@@ -426,18 +539,57 @@ const PidScene = (() => {
  }
  function placeEquipment(objects,outlines){
   // Reassemble outlines from CAD stroke endpoints; use their extents only for nearby tagged equipment.
-  const parents=outlines.map((_,i)=>i),ends=[];
+  const parents=outlines.map((_,i)=>i),ends=new Map();
   const root=i=>{while(i!==parents[i]){parents[i]=parents[parents[i]];i=parents[i]}return i};
-  for(const [i,{pts}] of outlines.entries())for(const p of [pts[0],pts.at(-1)]){
-   for(const end of ends)if(Math.hypot(p[0]-end.p[0],p[2]-end.p[2])<=.45)parents[root(i)]=root(end.i);
-   ends.push({i,p})
+  const samples=line=>line.pts??=line.sample();
+  const edgePoints=line=>line.anchors||[line.pts[0],line.pts.at(-1)];
+  function endPoint(line,side){
+   if(!line.anchors||line.pts)return side?line.pts.at(-1):line.pts[0];
+   line.exactEnds??=[];return line.exactEnds[side]??=line.endpoint(side);
+  }
+  for(const [i,line] of outlines.entries())for(const [side,p] of edgePoints(line).entries()){
+   const x=Math.floor(p[0]/.45),z=Math.floor(p[2]/.45),key=x+','+z;
+   for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)
+    for(const end of ends.get((x+dx)+','+(z+dz))||[]){
+     let a=p,b=end.p,d=Math.hypot(a[0]-b[0],a[2]-b[2]);
+     if(Math.abs(d-.45)<.01&&(line.anchors||outlines[end.i].anchors)){
+      a=endPoint(line,side);b=endPoint(outlines[end.i],end.side);
+      if(!a||!b)continue;
+      d=Math.hypot(a[0]-b[0],a[2]-b[2]);
+     }
+     if(d<=.45)parents[root(i)]=root(end.i);
+    }
+   if(!ends.has(key))ends.set(key,[]);
+   ends.get(key).push({i,side,p})
   }
   const groups=new Map();outlines.forEach((l,i)=>{const k=root(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(l)});
   const bodies=[];
-  for(const lines of groups.values()){
-   const pts=lines.flatMap(l=>l.pts),xs=pts.map(p=>p[0]),zs=pts.map(p=>p[2]);
-   const x0=Math.min(...xs),x1=Math.max(...xs),z0=Math.min(...zs),z1=Math.max(...zs);
-   if(x1-x0>=1.6&&z1-z0>=1.2&&Math.max(x1-x0,z1-z0)<42)bodies.push({x:(x0+x1)/2,z:(z0+z1)/2,w:x1-x0,h:z1-z0,lines})
+  const equipment=[...objects.values()].filter(e=>e.kind==='设备'&&!e.schedule&&e.family!=='skid');
+  function extend(b,x,z){
+   b[0]=Math.min(x,b[0]);b[1]=Math.min(z,b[1]);b[2]=Math.max(x,b[2]);b[3]=Math.max(z,b[3]);
+  }
+  for(const group of groups.values()){
+   const extent=[Infinity,Infinity,-Infinity,-Infinity];
+   for(const line of group)if(line.pts)for(const p of line.pts)extend(extent,p[0],p[2]);
+   const curves=group.filter(line=>line.anchors);
+   if(curves.length){
+    // Native SVG bounds contain every point of their original curves.
+    const envelope=extent.slice();
+    for(const {bounds:b} of curves){extend(envelope,b[0],b[1]);extend(envelope,b[2],b[3])}
+    const [x0,z0,x1,z1]=envelope;
+    if(x1-x0<1.59||z1-z0<1.19||!equipment.some(e=>Math.hypot(Math.max(x0-e.x,e.x-x1,0),Math.max(z0-e.z,e.z-z1,0))<3.21))continue;
+    for(const line of curves){
+     const [x,z,right,bottom]=line.bounds;
+     if(x>=extent[0]&&z>=extent[1]&&right<=extent[2]&&bottom<=extent[3])continue;
+     for(const p of samples(line))extend(extent,p[0],p[2]);
+    }
+   }
+   const [x0,z0,x1,z1]=extent,w=x1-x0,h=z1-z0;
+   if(w<1.6||h<1.2||Math.max(w,h)>=42)continue;
+   // Interior curves cannot change the equipment placement. Keep their full
+   // native samples available to consumers that actually read the outline.
+   const lines=group.map(line=>line.anchors?{get pts(){return samples(line)},handle:line.handle}:line);
+   bodies.push({x:(x0+x1)/2,z:(z0+z1)/2,w,h,lines});
   }
   const used=new Set(),byTag=new Map();
   const candidates=[];
@@ -534,7 +686,7 @@ const PidScene = (() => {
    valve.restoredBranch=true
   }
  }
- function connectSheet(objects,pipes,segments){
+ function connectSheet(objects,pipes,nearbySegments){
   const ends=[];
   function endpoint(e,point,dx,dz){
    const length=Math.hypot(dx,dz);
@@ -580,8 +732,10 @@ const PidScene = (() => {
     const x=e.x-a.point[0],z=e.z-a.point[2],along=x*dx+z*dz,offset=Math.abs(x*dz-z*dx);
     if(along<-.04||along>len+.04||offset>Math.min(.27,.12+size*.24))continue;
     const score=offset*3+Math.abs(along-len/2)+len*.18;
-    if(!best||score<best.score)best={a,b,len,dx,dz,score}
+    if(!best||score<best.score){const second=best?.score??Infinity;best={a,b,len,dx,dz,score,second}}
+    else best.second=Math.min(best.second,score)
    }
+   if(best&&best.second-best.score<.02)continue;
    if(best){
     const {a,b,len,dx,dz}=best;e.angle=Math.atan2(dz,dx);e.span=len;
     e.x=(a.point[0]+b.point[0])/2;e.z=(a.point[2]+b.point[2])/2;
@@ -605,7 +759,7 @@ const PidScene = (() => {
    }
    // Some CAD symbols overlay an unbroken pipe centerline. Reserve a socket gap on that same entity.
    if(e.family==='plug')continue;
-   const overlaps=nearest(e,segments).filter(({s,x,z,d,angle})=>{
+   const overlaps=nearest(e,nearbySegments,.105).filter(({s,x,z,d,angle})=>{
     if(d>.105)return false;
     const half=Math.max(.12,Math.min(.51,(Math.abs(Math.cos(angle))*e.width+Math.abs(Math.sin(angle))*e.depth)*.49));
     const point=[x,1,z];
@@ -663,7 +817,10 @@ const PidScene = (() => {
    const group=open.filter(b=>!b.used&&b.e!==a.e&&near(a.point,b.point)<.022);
    if(group.length){
     a.used=true;
-    for(const b of group){b.used=true;join(a,b,a.point,group.length===1)}
+    for(const b of group){
+     b.used=true;
+     if(group.length<3)join(a,b,a.point,group.length===1)
+    }
    }
   }
   // Repair short pen gaps between facing ends; never bridge interior crossings.
@@ -687,7 +844,7 @@ const PidScene = (() => {
   }
   for(const a of open){
    if(a.used||a.e.family==='nozzle')continue;
-   const nearby=nearest({x:a.point[0],z:a.point[2]},segments.filter(s=>s.e!==a.e));
+   const nearby=nearest({x:a.point[0],z:a.point[2]},nearbySegments,.025).filter(c=>c.s.e!==a.e);
    const tee=nearby.filter(c=>c.d<.025&&near(c.s.a,a.point)>.025&&near(c.s.b,a.point)>.025&&Math.abs(Math.cos(c.angle)*a.dx+Math.sin(c.angle)*a.dz)<.2);
    if(tee.length===1){const t=tee[0],point=[t.x,1,t.z];join(a,{e:t.s.e,point},point,false)}
   }
@@ -712,5 +869,149 @@ const PidScene = (() => {
   const width=upright&&e.body?Math.min(e.body.w,e.body.h):length*.41;
   return {upright,length,height,width,center:height/2+.44,top:height+.44}
  }
- return {assemble,vesselLayout}
+ // Include only drawn joints, seated sockets, pressure takeoffs and identified vessel ports.
+ // A vessel reached through a nozzle is a boundary. Its other nozzles may serve a different circuit.
+ function flowGraph(objects){
+  const neighbors=new Map();
+  const join=(a,b)=>{
+   if(!objects.has(a)||!objects.has(b)||a===b)return;
+   for(const [from,to] of [[a,b],[b,a]]){
+    if(!neighbors.has(from))neighbors.set(from,new Set());
+    neighbors.get(from).add(to)
+   }
+  };
+  for(const o of objects.values()){
+   for(const j of o.joins||[])join(o.handle,j.other);
+   for(const s of o.sockets||[])join(o.handle,s.other);
+   for(const p of o.ports||[])join(o.handle,p.mate);
+   for(const h of [o.hostPipe,o.vessel,o.tap?.other])if(h)join(o.handle,h)
+  }
+  return neighbors
+ }
+ function traceFlow(objects,neighbors,handle){
+  const source=objects.get(handle);
+  const seeds=source?.annotation||source?.family==='label'?source.linked:[handle];
+  const visited=new Set(),queue=[...(seeds||[])];
+  for(let n=0;n<queue.length;n++){
+   const key=queue[n],o=objects.get(key);
+   if(!o||visited.has(key))continue;
+   visited.add(key);
+   if((o.kind==='设备'||o.kind==='动力设备')&&!seeds.includes(key))continue;
+   for(const next of neighbors.get(key)||[])if(!visited.has(next))queue.push(next)
+  }
+  return [...visited]
+ }
+ function flowPath(objects,neighbors,from,to){
+  // Labels can refer to an entire pipe run. Use its closest connected segment on each end.
+  const endpoints=id=>{
+   const item=objects.get(id);
+   const linked=item?.annotation||item?.family==='label'?item.linked||[]:[id];
+   return new Set(linked.filter(key=>objects.has(key)))
+  };
+  const starts=endpoints(from),goals=endpoints(to);
+  if(!starts.size||!goals.size)return null;
+  const queue=[...starts],distance=new Map(queue.map(id=>[id,0])),parents=new Map();
+  const targets=[];
+  let shortest=Infinity;
+  for(let i=0;i<queue.length;i++){
+   const id=queue[i],depth=distance.get(id);
+   if(depth>shortest)break;
+   if(goals.has(id)){shortest=depth;targets.push(id);continue}
+   const kind=objects.get(id)?.kind;
+   if(depth>=shortest||!starts.has(id)&&(kind==='设备'||kind==='动力设备'))continue;
+   for(const next of neighbors.get(id)||[]){
+    if(!distance.has(next)){
+     distance.set(next,depth+1);parents.set(next,[id]);queue.push(next)
+    }else if(distance.get(next)===depth+1)parents.get(next).push(id)
+   }
+  }
+  if(!targets.length)return null;
+  const keep=new Set(targets),back=[...targets];let multiple=targets.length>1;
+  for(let i=0;i<back.length;i++){
+   const prev=parents.get(back[i])||[];
+   if(prev.length>1)multiple=true;
+   for(const id of prev)if(!keep.has(id)){keep.add(id);back.push(id)}
+  }
+  return {handles:queue.filter(id=>keep.has(id)),steps:shortest,multiple}
+ }
+ function hasSchematic(data,objects){
+  if(/目录|位号表|设备布置|逃生通道|DRAWING INDEX|EQUIPMENT LAYOUT/i.test(data.title||''))return false;
+  if((data.texts||[]).some(t=>/^FLOWLINE AND INSTRUMENT SCHEDULE$/i.test(t.text?.trim())))return false;
+  for(const o of objects.values()){
+   if(o.annotation||o.schedule)continue;
+   if(o.family==='pipe'&&o.paths?.length||o.connected||o.kind==='设备')return true
+  }
+  return false
+ }
+ // Only a single explicit nominal size can size a valve body. A PSV inlet/outlet
+ // pair and positional annotations remain source text for inspection.
+ function valveSizeRecord(indexed,item){
+  const entries=[];
+  function add(text,handle,association,trusted){
+   const value=String(text||'').trim().toUpperCase().replace(/[″＂”]/g,'"').replace(/\s+/g,' ');
+   const m=/^((?:\d+(?: \d+\/\d+|\/\d+)?)"|DN ?\d+)(?:\s*[A-Z]{1,3}\d+[A-Z][A-Z0-9]*)?$/.exec(value);
+   if(m)entries.push({size:m[1],text:String(text).trim(),handle,association,trusted})
+  }
+  for(const label of indexed?.labels||[]){
+   if(label.role!=='spec')continue;
+   add(label.text,label.handle,label.association,
+    label.association==='CAD 双向句柄'||label.association==='源管段端点与图面位置')
+  }
+  for(const a of item?.attributes||[])if(['VSIZE','PSV_SIZ','PSVSIZE'].includes(a.key)){
+   add(a.value,item.handle,'CAD 属性 '+a.key,true)
+  }
+  if(!entries.length)return null;
+  const trusted=entries.filter(entry=>entry.trusted);
+  const sizes=[...new Set(trusted.map(entry=>entry.size))];
+  return {size:sizes.length===1?sizes[0]:null,entries}
+ }
+ function assemblyRecords(scene,drawing){
+  const indexed=drawing?.objectIndex?.objects;
+  const items=new Map((drawing?.items||[]).map(i=>[i.handle,i]));
+  const objects=new Map(),labels=new Map(scene.componentLabels||[]);
+  const add=(handle,kind,values={})=>objects.set(handle,{handle,kind,...values});
+  for(const [id,,size,service] of scene.pipes){
+   const number=scene.numbers?.[id];
+   const fields=number?.match(/^((?:DN)?\d+(?:\s+\d+\/\d+|\/\d+)?["″”]?)\s*-\s*([A-Z]{1,4})\s*-\s*\d/i);
+   add(id,'管线',{number,size:size||fields?.[1],service:service||fields?.[2]})
+  }
+  for(const [id,type,,,,,name] of scene.bodies){
+   const machine=['pump','dosing','turbine','generator','train','compressor','blower'].includes(type);
+   add(id,machine?'动力设备':'设备',{name,dimensions:scene.dimensions?.[id]})
+  }
+  const valves=new Set(['actuated','gate','globe','ball','plug','butterfly','relief','check','needle','valve']);
+  for(const [id,type] of scene.fittings){
+   const isValve=valves.has(type),connectionSize=scene.bore?.[id];
+   const valveSize=isValve?valveSizeRecord(indexed?.[id],items.get(id)):null;
+   add(id,isValve?'阀门':'管件',{size:valveSize?.size||connectionSize,connectionSize,valveSize,name:labels.get(id)})
+  }
+  for(const [id,tag] of scene.instruments)add(id,'仪表',{name:tag});
+  return objects
+ }
+ function assemblyFlow(scene,routing,objects=assemblyRecords(scene)){
+  for(const o of objects.values())if(o.kind==='管线')o.joins=[];
+  for(const [id] of scene.fittings){
+   const seat=routing.seats.get(id);
+   if(seat)objects.get(id).sockets=[{other:seat.left},{other:seat.right}]
+  }
+  // Several legacy assemblies reuse a CAD outline as both a routed stroke and an equipment body.
+  // Only nozzle records identify connections to that body. Its outline endpoints are not process ports.
+  const isPipe=id=>objects.get(id)?.kind==='管线';
+  for(const members of routing.nodes.values()){
+   if(members.length<2||members.length>3||!members.every(m=>isPipe(m.id)))continue;
+   const [first,...rest]=members;
+   for(const m of rest)objects.get(first.id).joins.push({other:m.id})
+  }
+  for(const [branch,main] of routing.tees||[])if(isPipe(branch)&&isPipe(main))objects.get(branch).joins.push({other:main});
+  for(const [key,[body]] of Object.entries(scene.nozzles||{})){
+   const pipe=objects.get(key.split('/')[0]);
+   if(pipe?.kind==='管线')pipe.joins.push({other:body})
+  }
+  for(const [id,,,host] of scene.instruments)objects.get(id).tap={other:host};
+  for(const [id,,,flow,text,ref,,refHandle] of scene.ports){
+   const pipe=objects.get(id);if(pipe)(pipe.offSheet??=[]).push({from:flow==='FROM',both:flow.includes('/'),text,ref,refHandle})
+  }
+  return {objects,edges:flowGraph(objects)}
+ }
+ return {assemble,prpPipeNumber,vesselLayout,flowGraph,traceFlow,flowPath,hasSchematic,valveSizeRecord,assemblyRecords,assemblyFlow}
 })();

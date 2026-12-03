@@ -1,32 +1,25 @@
+# Allow runtime files individually. Including a directory would include its local contents.
 **
-!cad-workbench/
+!CHANGELOG.md
 !cad-workbench/*.py
 !cad-workbench/requirements.txt
-!cad-workbench/scripts/
 !cad-workbench/scripts/*.py
-!cad-workbench/static/
 !cad-workbench/static/*.html
 !cad-workbench/static/*.css
 !cad-workbench/static/*.js
-!cad-workbench/resources/
+!cad-workbench/static/favicon.ico
 !cad-workbench/resources/*.tsv
-!cad-workbench/tests/
-!cad-workbench/tests/*.py
-!docker/
-!docker/runtime/
-
-!docker/runtime/NotoSansCJKsc-Regular.otf
-!docker/runtime/OFL.txt
 
 !docker/oda-headless.sh
 
 !cad-workbench/static/three-LICENSE.txt
 
-!cad-workbench/static/login-art.webp
-!cad-workbench/static/appearance/
 !cad-workbench/static/appearance/*.js
-!cad-workbench/static/appearance/*.webp
-!cad-workbench/static/appearance/*.hdr
+!cad-workbench/static/appearance/deck.webp
+!cad-workbench/static/appearance/steel.webp
+!cad-workbench/static/appearance/enamel.webp
+!cad-workbench/static/appearance/water.webp
+!cad-workbench/static/appearance/coastal-day.hdr
 !cad-workbench/static/appearance/SOURCES.txt
 cad-workbench/project_assemblies.py
 cad-workbench/scripts/extract_safety_valves.py
@@ -37,3 +30,5 @@ cad-workbench/static/process-assembly.js
 cad-workbench/static/deck-drain-assembly.js
 cad-workbench/static/fire-pump-assembly.js
 cad-workbench/static/login-art.webp
+
+!scripts/install-rvm.sh

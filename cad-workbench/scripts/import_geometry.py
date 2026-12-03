@@ -7,6 +7,7 @@ def normalize(doc, source):
         raise ValueError('需要带内嵌几何的 GLB 2.0 文件')
     if doc.get('extensionsRequired') or doc.get('skins') or any('sparse' in a for a in doc['accessors']):
         raise ValueError('该模型含未支持的扩展、蒙皮或稀疏几何，请导出静态、未压缩的 GLB')
+    rvm = source.suffix.lower() == '.rvm' and doc['asset'].get('generator') == 'rvmparser'
     nodes = doc['nodes']
     roots = doc['scenes'][doc.get('scene', 0)]['nodes']
     parents, names, classes = [-1], [source.stem], ['模型']
@@ -33,7 +34,13 @@ def normalize(doc, source):
             raise ValueError('模型变换含无效坐标')
         node_id = len(names)
         mesh = doc['meshes'][obj['mesh']] if 'mesh' in obj else {}
-        names.append(str(obj.get('name') or mesh.get('name') or '节点 '+str(i+1)))
+        label = str(obj.get('name') or mesh.get('name') or '节点 '+str(i+1))
+        if rvm and parent < 3 and not mesh:
+            if label == 'rvmparser-rotate-z-to-y':
+                label = '模型坐标系（Y 轴向上）'
+            elif label.replace('\\', '/').rsplit('/',1)[-1] == source.name:
+                label = source.name
+        names.append(label)
         classes.append('构件' if mesh else '分组')
         parents.append(parent)
         if mesh:

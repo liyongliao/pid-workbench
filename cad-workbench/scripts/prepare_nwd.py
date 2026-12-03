@@ -68,9 +68,10 @@ def saved_views(file):
     return views
 
 
-def write_mesh(folder, rows, overview=False):
+def write_mesh(folder, rows, overview=False, normal_pages=None):
     buffers = []
     metadata = []
+    normals = []
     for mode, alpha in sorted({(r[0],r[4][3]) for r in rows},reverse=True):
         group = [r for r in rows if r[0] == mode and r[4][3] == alpha]
         if not group:
@@ -87,7 +88,9 @@ def write_mesh(folder, rows, overview=False):
         metadata.append([mode,len(xyz),len(index),len(group),low.tolist(),scale.tolist(),int(alpha)/255,overview,not overview])
         arrays = [packed if overview else xyz.astype('<f4',copy=False),colors,index,ranges]
         if overview:
-            arrays.append(np.array([r[5] for r in group],dtype='<u4'))
+            arrays.append(np.array([r[-1] for r in group],dtype='<u4'))
+        if normal_pages is not None and mode == 4:
+            normals.extend(r[5] for r in group)
         for a in arrays:
             buf = a.tobytes()
             buffers.extend([buf,bytes(-len(buf)%4)])
@@ -95,6 +98,11 @@ def write_mesh(folder, rows, overview=False):
     raw = struct.pack('<I',len(header))+header+bytes(-len(header)%4)+b''.join(buffers)
     key = hashlib.sha256(raw).hexdigest()
     (folder/(key+'.gz')).write_bytes(gzip.compress(raw, compresslevel=2, mtime=0))
+    if normals and all(normals):
+        packed_normals = b''.join(normals)
+        normal_key = hashlib.sha256(packed_normals).hexdigest()
+        (folder/(normal_key+'.gz')).write_bytes(gzip.compress(packed_normals, compresslevel=3, mtime=0))
+        normal_pages[key] = normal_key
     return key
 
 
@@ -140,7 +148,7 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         tmp = Path(tmp)
         db = sqlite3.connect(tmp/'spool.sqlite')
-        db.execute('CREATE TABLE pieces(cell TEXT, mode INT, node INT, xyz BLOB, ix BLOB, color BLOB, score REAL)')
+        db.execute('CREATE TABLE pieces(cell TEXT, mode INT, node INT, xyz BLOB, ix BLOB, color BLOB, score REAL, normals BLOB)')
         db.execute('PRAGMA synchronous=OFF')
         totals = defaultdict(int)
         for file in files:
@@ -156,6 +164,9 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
                     continue
                 node = obj['extras']['sourceNode']
                 mat = np.array(obj['matrix'],dtype='f').reshape(4,4)
+                linear = mat[:3,:3]
+                det = np.linalg.det(linear)
+                normal_matrix = None
                 for prim in doc['meshes'][obj['mesh']]['primitives']:
                     mode = prim.get('mode',4)
                     points = (array(doc,raw,prim['attributes']['POSITION'])@mat[:3,:3]+mat[3,:3]).astype('<f4',copy=False)
@@ -174,8 +185,17 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
                         mode,ix=4,faces.ravel()
                     if mode not in (0,1,4) or not len(ix) or len(ix)%{4:3,1:2,0:1}[mode] or ix.max()>=len(points) or not np.isfinite(points).all():
                         raise ValueError('模型图元、索引或坐标无效；仅支持点、线条与表面')
-                    if mode==4 and np.linalg.det(mat[:3,:3])<0:
+                    if mode==4 and det<0:
                         ix = ix.reshape(-1,3)[:,[0,2,1]].reshape(-1)
+                    normals = b''
+                    normal_idx = prim['attributes'].get('NORMAL')
+                    if glb and mode == 4 and normal_idx is not None and abs(det) > 1e-15 and doc['accessors'][normal_idx].get('componentType') == 5126:
+                        if normal_matrix is None:
+                            normal_matrix = np.linalg.inv(linear).T
+                        directions = array(doc,raw,normal_idx) @ normal_matrix
+                        lengths = np.linalg.norm(directions,axis=1)
+                        if directions.shape == points.shape and np.isfinite(lengths).all() and np.all(lengths > 1e-12):
+                            normals = np.rint(directions * (127/lengths[:,None])).astype('i1').tobytes()
                     lo,hi = points.min(axis=0),points.max(axis=0)
                     boxes[node,0] = np.minimum(boxes[node,0],lo)
                     boxes[node,1] = np.maximum(boxes[node,1],hi)
@@ -183,14 +203,14 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
                     rgb = doc['materials'][prim.get('material',0)]['pbrMetallicRoughness']['baseColorFactor']
                     color = np.rint(np.array(rgb)*255).astype('uint8').tobytes()
                     score = float(np.linalg.norm(hi-lo))/max(8,len(ix))**.3
-                    batch.append((cell,mode,node,points.tobytes(),ix.tobytes(),color,score))
-                    batch_bytes += points.nbytes+ix.nbytes
+                    batch.append((cell,mode,node,points.tobytes(),ix.tobytes(),color,score,normals))
+                    batch_bytes += points.nbytes+ix.nbytes+len(normals)
                     if batch_bytes >= 16*1024**2:
-                        db.executemany('INSERT INTO pieces VALUES(?,?,?,?,?,?,?)',batch)
+                        db.executemany('INSERT INTO pieces VALUES(?,?,?,?,?,?,?,?)',batch)
                         batch.clear()
                         batch_bytes=0
                     totals[cell] += len(ix)
-            db.executemany('INSERT INTO pieces VALUES(?,?,?,?,?,?,?)',batch)
+            db.executemany('INSERT INTO pieces VALUES(?,?,?,?,?,?,?,?)',batch)
             db.commit()
         db.execute('CREATE INDEX by_cell ON pieces(cell,score DESC)')
         if not totals:
@@ -199,6 +219,7 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
         tiles = []
         membership = []
         overview = []
+        normal_pages = {}
         total = sum(totals.values())
         for tile_id,(key,count) in enumerate(totals.items()):
             budget = max(90,int(count/total*1350000))
@@ -208,13 +229,13 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
             pages,rows = [],[]
             size = 0
             def finish_page():
-                pages.append(write_mesh(tmp,rows))
+                pages.append(write_mesh(tmp,rows,normal_pages=normal_pages))
                 ids = sorted({r[1] for r in rows})
                 membership.append(np.array([len(ids),*ids],dtype='<u4').tobytes())
-            for mode,node,xyz,idx,color,_ in db.execute('SELECT mode,node,xyz,ix,color,score FROM pieces WHERE cell=? ORDER BY score DESC',(key,)):
+            for mode,node,xyz,idx,color,normals in db.execute('SELECT mode,node,xyz,ix,color,normals FROM pieces WHERE cell=? ORDER BY score DESC',(key,)):
                 points = np.frombuffer(xyz,'<f4').reshape(-1,3)
                 ix = np.frombuffer(idx,'<u4')
-                row = (mode,node,points,ix,np.frombuffer(color,'u1'))
+                row = (mode,node,points,ix,np.frombuffer(color,'u1'),normals)
                 if size>=270000:
                     finish_page()
                     rows,size = [],0
@@ -241,7 +262,9 @@ def prepare(model, hierarchy, nwd, parts=None, name=None, glb=None):
         members=b''.join(membership)
         members_key=hashlib.sha256(members).hexdigest()
         (tmp/(members_key+'.gz')).write_bytes(gzip.compress(members,compresslevel=3,mtime=0))
-        manifest=dict(members=members_key,digest=info['digest'],name=name or info['name'],sourceFile=nwd.name,tree=tree_key,nodes=n,views=views,tiles=tiles,overview=write_mesh(tmp,overview,True))
+        manifest=dict(members=members_key,digest=info['digest'],name=name or info['name'],sourceFile=nwd.name,tree=tree_key,nodes=n,views=views,tiles=tiles,overview=write_mesh(tmp,overview,True,normal_pages))
+        if normal_pages:
+            manifest['normalPages'] = normal_pages
         from review_edges import build as build_outlines
         manifest['outlines'] = build_outlines(tmp, manifest)
         for f in tmp.glob('*.gz'):

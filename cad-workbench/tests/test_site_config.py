@@ -53,6 +53,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(drawing['equipment'][0]['tag'], 'P-101')
         self.assertEqual(drawing['equipment'][0]['search'], '供水')
 
+    def test_platform_aliases_only_resolve_to_a_unique_installed_platform(self):
+        manager = SimpleNamespace(base=self.root, catalog=[{'platform':p} for p in ('CEPD','WHPE','WPE','WPE')])
+        state = capabilities(manager)
+        self.assertEqual(state['platforms'], ['CEPD','WHPE','WPE'])
+        self.assertEqual(state['platformAliases'], {'CEP':'CEPD'})
+
     def test_empty_data_never_enables_features_and_models_need_review_data(self):
         manager = SimpleNamespace(base=self.root, catalog=[])
         state = capabilities(manager)
@@ -138,6 +144,9 @@ class ManagedSetupHTTPTests(unittest.TestCase):
             status, _, headers = service.request('/api/auth/login', 'POST', dict(role='editor', login='tester', password=payload['password']))
             self.assertEqual(status, 200)
             editor = headers['Set-Cookie'].split(';')[0]
+            status, edit_session, _ = service.request('/api/admin/edit-session', cookie=editor)
+            self.assertEqual(status, 200)
+            self.assertEqual(edit_session, {'token':service.state(editor)['token']})
             self.assertEqual(service.request('/api/admin/settings', cookie=editor)[0], 403)
             self.assertEqual(service.post_admin('/api/admin/settings', saved, editor)[0], 403)
             # Config lives outside immutable baseline/revisions and is retained at restart.

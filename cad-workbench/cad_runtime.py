@@ -95,6 +95,9 @@ def convert(src, dst, kind, pattern):
             for file in files:
                 target = dst / (file.stem + "." + kind.lower())
                 subprocess.run([str(tool), "-y", "--as", "r2018", "-o", str(target), str(file)], check=True, timeout=300)
+                if kind=="DXF":
+                    from cad_legacy_text import repair_conversion
+                    repair_conversion(file,target,tool)
         else:
             cmd = [str(engine), str(src), str(dst), "ACAD2018", kind, "0", "0", pattern]
             if platform.system() == "Linux" and not os.getenv("DISPLAY") and engine.name not in ("pid-oda-headless", "oda-headless"):

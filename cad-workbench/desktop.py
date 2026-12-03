@@ -14,32 +14,59 @@ from workspace import instance_id,VERSION
 
 CODE=Path(__file__).resolve().parent
 
-def stop_local_web(root, port):
-    # Only the current vault's web process may be stopped. The CAD worker
-    # stays up and retains ownership of any background conversion.
-    def pids(*args):
-        result=subprocess.run(["/usr/sbin/lsof","-nP","-t",*args],capture_output=True,text=True)
-        if result.returncode not in (0,1):
-            raise RuntimeError("无法核对本机服务进程")
-        return {int(pid) for pid in result.stdout.split()}
+def owners_of(*args):
+    result=subprocess.run(["/usr/sbin/lsof","-nP","-t",*args],capture_output=True,text=True)
+    if result.returncode not in (0,1):
+        raise RuntimeError("无法核对本机服务进程")
+    return {int(pid) for pid in result.stdout.split()}
 
-    owners=pids(str(root/".web.lock")) & pids(f"-iTCP:{port}","-sTCP:LISTEN")
-    if len(owners)!=1:
-        raise RuntimeError("无法确认该图库的监听进程，已保留原服务")
-    os.kill(owners.pop(),signal.SIGTERM)
-    with (root/".web.lock").open("a") as lock:
+def wait_for_unlock(path):
+    with path.open("a") as lock:
         for _ in range(100):
             try:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 return
             except BlockingIOError:
                 time.sleep(.1)
-        raise RuntimeError("原网页服务仍在退出，请稍后再重启")
+    raise RuntimeError("工作台服务仍在退出，请稍后再重启")
+
+def stop_local_web(root,port):
+    lock=root/".web.lock"
+    owners=owners_of(str(lock)) & owners_of(f"-iTCP:{port}","-sTCP:LISTEN")
+    if len(owners)!=1:
+        raise RuntimeError("无法确认该图库的监听进程，已保留原服务")
+    os.kill(owners.pop(),signal.SIGTERM)
+    wait_for_unlock(lock)
+
+def stop_idle_worker(vault):
+    lock=vault.root/".worker.lock"
+    owners=owners_of(str(lock)) if lock.exists() else set()
+    if not owners:return
+    if len(owners)!=1:raise RuntimeError("无法确认该资料盘的后台进程")
+    pid=owners.pop()
+    command=subprocess.check_output(["ps","-p",str(pid),"-o","command="],text=True)
+    if "cad-workbench/worker.py" not in command:raise RuntimeError("无法确认该进程是图纸转换服务")
+    announced=False
+    while True:
+        # The SQLite write lock keeps a queued drawing from starting between
+        # this check and shutdown. Queued files remain available to the new worker.
+        with vault.transaction() as db:
+            active=db.execute("SELECT 1 FROM jobs WHERE status IN ('processing','publishing') LIMIT 1").fetchone()
+            models=vault.root/'model-imports'
+            model_busy=any(json.loads(p.read_bytes()).get('status') in ('queued','processing') for p in models.glob('*/status.json'))
+            if not active and not model_busy:
+                try:os.kill(pid,signal.SIGTERM)
+                except ProcessLookupError:return
+                break
+        if not announced:print("正在等待后台完成当前转换，图纸仍可浏览。",flush=True);announced=True
+        time.sleep(.5)
+        if pid not in owners_of(str(lock)):return
+    wait_for_unlock(lock)
 
 def start(restart=False):
     root=Path(os.environ["PID_VAULT"]).resolve()
     from vault import initialize_empty
-    initialize_empty(root)
+    vault=initialize_empty(root)
     port=int(os.environ.get("PID_PORT",8765))
     host=os.environ.get("PID_HOST","0.0.0.0")
     address="127.0.0.1" if host=="0.0.0.0" else host
@@ -49,15 +76,18 @@ def start(restart=False):
         try:
             connection.request("GET","/api/health")
             data=json.load(connection.getresponse())
-            if data.get("instance")!=instance_id(root) or data.get("version")!=VERSION:
-                raise RuntimeError("该端口正在运行另一版本或另一图库")
-            return True
+            if data.get("instance")!=instance_id(root) or data.get("name")!="cad-workbench" or not data.get("version"):
+                raise RuntimeError("该端口正在运行其他服务或另一图库")
+            return data["version"]
         except (ConnectionRefusedError,ConnectionResetError):
             return False
+        except PermissionError as exc:
+            raise RuntimeError("当前环境无权访问本机工作台端口") from exc
         finally:connection.close()
     with (root/".launch.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        if restart:
+        running=health()
+        if restart or running and running!=VERSION:
             # Check that a replacement can listen before interrupting the live service.
             try:
                 with socket.socket() as probe:
@@ -65,6 +95,7 @@ def start(restart=False):
                 running=health()
             except PermissionError as exc:
                 raise RuntimeError("当前环境无权监听或访问本机端口，已保留运行中的工作台") from exc
+            stop_idle_worker(vault)
             if running:
                 stop_local_web(root,port)
         def spawn(script):

@@ -1,11 +1,13 @@
 import json,re,os
 from pathlib import Path
-from ezdxf.lldxf.encoding import decode_mif_to_unicode
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from ezdxf.tools.text import plain_text
+from cad_glyphs import decode
 BASE=Path(__file__).resolve().parents[1]
 def clean(s):
- s=re.sub(r'\\+M\+([1-5][0-9A-Fa-f]{4})',lambda m:decode_mif_to_unicode('\\M+'+m[1]),s)
- s=re.sub(r'\\U\+([0-9A-Fa-f]{4})',lambda m:chr(int(m[1],16)),s)
- s=re.sub(r'%%[uUoOkK]','',s);s=re.sub('%%[dD]','°',s);s=re.sub('%%[cC]','Ø',s);s=re.sub('%%[pP]','±',s)
+ s=decode(s)
+ if '%%' in s:s=plain_text(s)
  return re.sub(r'\s+',' ',s).strip()
 def table(path):
  if not path.exists():return {}

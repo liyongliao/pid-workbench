@@ -1,3 +1,4 @@
+import {cutGeometry} from './display-geometry.js';
 import {Box3,BufferAttribute,BufferGeometry,Group,LineBasicMaterial,LineSegments,Sphere,Vector3} from 'three';
 
 // Positions come from full-detail CAD pages. Each run belongs to one source node.
@@ -6,7 +7,7 @@ export class ReviewOutlines{
   this.view=view;this.group=new Group();view.scene.add(this.group);
   this.material=new LineBasicMaterial({color:0x34414a,transparent:true,opacity:.37,depthWrite:false});
   this.tiles=tiles.map(tile=>({...tile,box:new Box3(new Vector3(...tile.min),new Vector3(...tile.max))}));
-  this.active=0;this.group.visible=!view.presentation
+  this.requests=new Set();this.active=0;this.group.visible=!view.presentation
  }
  schedule(frustum){
   if(this.view.inactive||!this.group.visible)return;
@@ -37,25 +38,40 @@ export class ReviewOutlines{
   this.pending=visible.filter(t=>(!this.view.presentation||t.wanted)&&!t.line&&!t.loading&&(!t.retry||Date.now()>t.retry));
   this.pump()
  }
+ cancel(){
+  this.pending=[];
+  for(const controller of this.requests)controller.abort()
+ }
  pump(){
   while(this.active<2&&this.pending?.length&&!this.view.inactive&&this.group.visible){
    const tile=this.pending.shift();tile.loading=true;this.active++;
-   this.view.asset(tile.asset).then(raw=>{
+   const controller=new AbortController();this.requests.add(controller);
+   this.view.asset(tile.asset,controller.signal).then(raw=>{
+    controller.signal.throwIfAborted();
     const vertices=tile.lines*2,coords=vertices*3;
     if(raw.byteLength<coords*2||(raw.byteLength-coords*2)%8)throw Error('审查线稿数据无效');
-    const src=new Uint16Array(raw,0,coords),position=new Float32Array(coords);
+    const src=new Uint16Array(raw,0,coords);let position=new Float32Array(coords);
     for(let axis=0;axis<3;axis++){
      const step=(tile.max[axis]-tile.min[axis])/65535;
      for(let i=axis;i<coords;i+=3)position[i]=tile.min[axis]+src[i]*step
     }
     tile.runs=new Uint32Array(raw,coords*2);
     if(tile.runs.at(-2)!==vertices)throw Error('审查线稿构件映射无效');
+    const tolerance=.0001+Math.max(...tile.max.map((n,k)=>n-tile.min[k]))/131070;
+    const cut=cutGeometry(this.view.displayRegions,tile.runs,position,null,2,tolerance);
+    if(cut){
+     const visible=new Float32Array(cut.indices.length*3);
+     for(let i=0;i<cut.indices.length;i++){
+      const p=3*cut.indices[i];visible[3*i]=position[p];visible[3*i+1]=position[p+1];visible[3*i+2]=position[p+2]
+     }
+     position=visible;tile.runs=cut.runs
+    }
     const geom=new BufferGeometry();geom.setAttribute('position',new BufferAttribute(position,3));
     geom.boundingSphere=tile.box.getBoundingSphere(new Sphere());
     tile.line=new LineSegments(geom,this.material);tile.line.renderOrder=1;
     tile.line.userData.outlineTile=tile;this.group.add(tile.line);this.filterTile(tile);this.view.draw()
-   }).catch(error=>{tile.retry=Date.now()+5000;console.warn('审查线稿加载失败',error)})
-   .finally(()=>{tile.loading=false;this.active--;this.pump()})
+   }).catch(error=>{if(!controller.signal.aborted){tile.retry=Date.now()+5000;console.warn('审查线稿加载失败',error)}})
+   .finally(()=>{tile.loading=false;this.active--;this.requests.delete(controller);this.pump();if(controller.signal.aborted)this.view.queueDetail()})
   }
  }
  filterTile(tile){

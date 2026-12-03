@@ -49,6 +49,15 @@ def main():
         print("正在安装本机 Python 依赖…", flush=True)
         subprocess.run([str(python), "-m", "pip", "install", "-r", str(requirements)], check=True)
         marker.write_bytes(requirements.read_bytes())
+    appearance = BASE / "static/appearance"
+    assets = ("coastal-day.hdr", "deck.webp", "enamel.webp", "steel.webp", "water.webp")
+    attempted = folder / "appearance.attempted"
+    if not attempted.exists() and any(not (appearance / name).is_file() for name in assets):
+        script = BASE / "scripts/prepare_appearance.py"
+        print("正在准备三维显示素材…", flush=True)
+        if subprocess.run([str(python), str(script)]).returncode:
+            print(f'可稍后重试："{python}" "{script}"', flush=True)
+        attempted.touch()
     prepare_font()
     env = dict(os.environ, PYTHONUTF8="1")
     if sys.platform == "darwin":

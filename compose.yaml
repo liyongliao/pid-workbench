@@ -1,22 +1,12 @@
 name: pid-workbench
 services:
   workbench:
-    image: ${PID_IMAGE:-flb10086/pid-workbench:3.6.1}
-    init: true
-    restart: unless-stopped
-    user: "1000:1000"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,mode=1777
-      - /home/workbench:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700
-    ports: ["${PID_BIND_IP:-0.0.0.0}:${PID_PUBLISHED_PORT:-8765}:8765"]
-    environment:
-      PID_PUBLIC_ORIGINS: "${PID_PUBLIC_ORIGINS:-}"
-    volumes:
-      - "${PID_VAULT_DIR:-vault}:/vault"
-      - "${PID_ENGINE_DIR:-engine}:/engine:ro"
+    extends:
+      file: compose.image.yaml
+      service: workbench
+    image: ${COMPOSE_PROJECT_NAME}:source
+    build: .
+    pull_policy: build
 volumes:
   vault:
   engine:

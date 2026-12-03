@@ -160,6 +160,22 @@ class Objects(Reader):
         return value
 
 
+    def material_asset(self):
+        self.string()  # Material definition and metadata.
+        self.string()
+        for _ in range(self.count()):
+            self.string()
+            embedded = self.i()
+            check(embedded in (0, 1), 'NWD 材质资源标志无效')
+            self.string()
+            if embedded:
+                self.string()
+                self.align(8)
+                size, = struct.unpack('<q', self.take(8))
+                self.take(size)
+                self.align(4)
+
+
 class Fragments(Objects):
     def body(self,kind):
         if kind==13:
@@ -186,8 +202,12 @@ class Fragments(Objects):
             flags=self.i()
             rgba=self.pointer((54,))
             if flags&32:
-                check(self.i()==0,'该材质使用外部资源')
+                self.pointer((185,))
+            if flags in (0x61, 0x71):
+                check(self.i()==0,'未知的 NWD 材质尾部')
             return rgba
+        if kind==185:
+            return self.material_asset()
         if kind==54:
             a=self.floats(14)
             return tuple(np.clip([*a[3:6],1-a[13]],0,1).tolist())
@@ -214,17 +234,30 @@ class Hierarchy(Objects):
             identity=self.pointer((52,))
             self.ints(2)
             for _ in range(self.count()):
-                self.pointer((31,39,40,41,52,86))
+                self.pointer((31,39,40,41,52,86,200))
             children=[self.pointer((22,32,53)) for _ in range(self.count())] if kind!=22 else []
             if kind==32:
                 check(self.i()==2,'NWD 分区尾部版本未知')
-                self.i();self.floats(3,True);self.i();self.string();self.ints(3)
+                # Published partitions may embed light objects before the ambient colour.
+                for _ in range(self.count()):
+                    self.pointer((27,))
+                self.floats(3,True);self.i();self.string();self.ints(3)
                 self.floats(6,True);self.i();self.string();self.i();self.string()
                 self.floats(7,True);self.ints(2)
             return name or (identity or ('',''))[0], (identity or ('',''))[0], children
         if kind==52:
             return self.string(),self.string()
-        if kind==31:
+        if kind==27:
+            check(self.i()==1, '未知的 NWD 光源版本')
+            self.pointer((185,))
+            self.floats(13,True)
+        elif kind==185:
+            self.material_asset()
+        elif kind==200:
+            self.string()
+            self.ints(2)
+            self.pointer((185,))
+        elif kind==31:
             self.string()
             self.pointer((52,))
             self.i()
@@ -232,6 +265,8 @@ class Hierarchy(Objects):
         elif kind in (39,40,41):
             self.string();self.pointer((52,));self.i()
             self.floats({39:12,40:3,41:7}[kind],True)
+            if kind==39:
+                check(self.i() in (0,1), 'NWD 矩阵方向标志无效')
         elif kind==86:
             self.string()
             self.pointer((52,))
@@ -453,8 +488,14 @@ def extract(source, work):
             name='LcOpNwd'+suffix
             check(name in entries,'源文件缺少 '+name)
             return entries[name]
-        h=Hierarchy(segment(f,entry('LogicalHierarchy')),101).read(source)
-        fragments=Fragments(segment(f,entry('Fragments')),100).read()
+        def read_section(name, reader_type, first_id, *args):
+            reader = reader_type(segment(f, entry(name)), first_id)
+            try:
+                return reader.read(*args)
+            except (UnsupportedNwd, UnicodeError, struct.error) as error:
+                raise UnsupportedNwd(f'{name} 字节 {reader.pos}：{error}') from error
+        h=read_section('LogicalHierarchy', Hierarchy, 101, source)
+        fragments=read_section('Fragments', Fragments, 100)
         records=geometry_records(f,entry('Geometry'))
     world_axes=np.array([[1,0,0,0],[0,0,1,0],[0,-1,0,0],[0,0,0,1]])
     chunk=MeshChunk()
@@ -478,7 +519,10 @@ def extract(source, work):
             continue
         key=(record,count)
         if key not in cache:
-            mesh=geometry(raw,count)
+            try:
+                mesh=geometry(raw,count)
+            except (UnsupportedNwd, struct.error) as error:
+                raise UnsupportedNwd(f'Geometry 记录 {record}：{error}') from error
             if mesh is not None and struct.unpack_from('<i',raw,4)[0] in (94,95,96):
                 points=mesh[1]
                 extents=np.r_[points.min(0),points.max(0)]

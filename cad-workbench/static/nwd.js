@@ -1,13 +1,17 @@
+import {twinAssets} from './twin-assets.js';
 import {cachedAsset,initAssetCache} from './asset-cache.js';
+import {mobileGraphics} from './graphics-context.js';
 import {NwdRenderer} from './nwd-render.js';
 import {openPlatform} from './platform-scene.js';
-import {createTour} from './tour.js';
-import {Matrix4} from 'three';
+import {weatherPresets} from './platform-weather.js';
+import {createTour,requestTourFullscreen} from './tour.js';
+import {Box3,Matrix4,Vector3} from 'three';
 
 const $=id=>document.getElementById(id);
 const params=new URLSearchParams(location.search),model=params.get('model')||'l',rev=params.get('rev')||'latest',embed=params.get('embed')==='1';
 let twinMode=location.pathname==='/twin.html'||params.get('workspace')==='twin',tour,environment='overview';
-const title={tour:'巡航路线',views:'视图',tree:'模型浏览器',props:'构件特性',settings:'显示设置',notes:'批注'};
+let assets,homePreset;
+const title={assets:'模型资产',tour:'巡航路线',views:'视图',tree:'模型浏览器',props:'构件特性',settings:'显示设置',notes:'批注'};
 let tree,children,index,info,viewer,scene,revision,admin=false,managementToken,panel='views',selected=-1,isolate=-1,mode='orbit',activeView='',dirty=false,publishing=false,baseline='';
 let floating=false,query='',treeQuery='',point=null,measureStart=null,measurement=null,noticeTimer,limit=80,edits=[],redos=[];
 let lastTreeClick=null,remoteRemoved=[],remoteRevision=0;
@@ -29,12 +33,12 @@ function notify(message,stay=false){clearTimeout(noticeTimer);$('status').textCo
 async function request(url,options){
  const r=await (url.includes('/api/nwd/asset?')?cachedAsset(url,options):fetch(url,options));
  if(r.status===401){location.replace('/login?next='+encodeURIComponent(location.pathname+location.search));throw Error('请先登录')}
- if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(e.error||'读取失败（'+r.status+'）')}return r
+ if(!r.ok){const e=await r.json().catch(()=>({}));const failure=Error(e.error||'读取失败（'+r.status+'）');failure.status=r.status;throw failure}return r
 }
 const endpoint=path=>'/api/nwd/'+path+'?model='+encodeURIComponent(model);
 const getJSON=async url=>(await request(url)).json();
 const asset=async (id,signal)=>(await request(endpoint('asset')+'&id='+id,{signal})).arrayBuffer();
-function revisionLabel(){const b=$('publish');$('revision').textContent=(revision?'已发布 v'+revision:'源模型')+(dirty?(admin?' · 有未发布修改':' · 临时显示'):'');b.hidden=embed||twinMode;b.disabled=!editable()||!viewer||publishing;
+function revisionLabel(){const b=$('publish');$('revision').textContent=(revision?'已发布 v'+revision:'源模型')+(dirty?(admin?' · 有未发布修改':' · 临时显示'):'');b.hidden=embed||twinMode||!admin;b.disabled=!editable()||!viewer||publishing;
  b.textContent=publishing?'发布中…':'保存并发布';b.title=rev!=='latest'?'历史版本只读':admin?'保存审查修改，更新数字孪生':'管理员可保存并发布模型'}
 // These two supplier assemblies contain complete alternatives for one physical crane each.
 let craneAssemblies=[],showCranePoses=false,suppressedPoses=[];
@@ -58,7 +62,14 @@ function displayHidden(){
  }
  return [...scene.hidden,...suppressedPoses]
 }
-function nodeName(id){return scene.names?.[id]||tree[id][2]}
+function nodeName(id){
+ if(scene.names?.[id])return scene.names[id];
+ if(info.platform==='WHPG'){
+  if(id===0)return info.name;
+  if(id<=2&&tree[id][2]===info.source)return '源模型'
+ }
+ return tree[id][2]
+}
 function filterScene(){
  if(selected>=0&&ancestor(selected,removedNodes())>=0){selected=-1;point=null}
  if(isolate>=0&&ancestor(isolate,removedNodes())>=0)isolate=-1;
@@ -74,7 +85,7 @@ function update(){filterScene();viewer.section(scene.section);drawLabels();revis
 function markDirty(){dirty=JSON.stringify(scene)!==baseline;revisionLabel()}
 function change(fn){edits.push(structuredClone(scene));if(edits.length>40)edits.shift();redos=[];fn();markDirty();update();renderPanel()}
 function undo(again=false){const from=again?redos:edits,to=again?edits:redos;if(!from.length)return;to.push(structuredClone(scene));scene=from.pop();markDirty();update();renderPanel()}
-function ancestor(id,list){for(let i=id;i>=0;i=tree[i][0])if(list.includes(i))return i;return -1}
+function ancestor(id,list){if(!list.length)return -1;for(let i=id;i>=0;i=tree[i][0])if(list.includes(i))return i;return -1}
 function below(id,parent){return parent>=0&&id>=parent&&id<=tree[parent][1]}
 function fitIsolation(id){
  const plane=viewer.presetPlane,bounds=tree[id]?.[4];
@@ -87,15 +98,19 @@ function select(id,p=null){
  const follow=isolate>=0&&id!==isolate;
  if(follow)isolate=id;
  selected=id;point=p;
- filterScene();if(follow&&id>=0)fitIsolation(id);renderPanel();componentCard()
+ filterScene();if(follow&&id>=0)fitIsolation(id);
+ if(twinMode&&id>=0&&innerWidth<=760&&panel)setPanel(null);else renderPanel();
+ componentCard()
 }
 function componentCard(){
- const card=$('componentCard');card.hidden=!(twinMode&&!embed&&selected>=0);
+ const card=$('componentCard');card.hidden=!(twinMode&&!embed&&selected>=0)||innerWidth<=760&&!!panel;
  if(card.hidden)return;
  const host=$('componentBody'),item=tree[selected];
  host.replaceChildren(node('strong',nodeName(selected)),node('p',item[0]>=0?nodeName(item[0]):info.name));
  const status=ancestor(selected,[...scene.hidden,...scene.removed,...suppressedPoses])>=0?'隐藏':'可见';
- host.append(node('small',info.name+' · '+(item[3]||'构件')+' · '+status),button('定位到构件',()=>viewer.fit(selected),'wide'))
+ host.append(node('small',info.name+' · '+(item[3]||'构件')+' · '+status),button('定位到构件',()=>fitIsolation(selected),'wide'));
+ if(isolate>=0)host.append(button('退出隔离，查看周围构件',()=>{isolate=-1;update();renderPanel()},'wide'));
+ assets?.card(host,selected)
 }
 function outsidePath(id,root=0){
  const siblings=[];
@@ -144,7 +159,7 @@ async function changeEntry(kind,action,entry){
   if(savingEntry)throw Error('正在保存上一条记录，请稍后再试');
   savingEntry=true;
   try{
-   if(!managementToken)managementToken=(await getJSON('/api/admin/state')).token;
+   if(!managementToken)managementToken=(await getJSON('/api/admin/edit-session')).token;
    const response=await request('/api/admin/nwd-entry',{method:'POST',headers:{'Content-Type':'application/json','X-Management-Token':managementToken},
     body:JSON.stringify({model,base:revision,digest:index.digest,kind,action,id:entry.id,entry})});
    const saved=await response.json(),base=JSON.parse(baseline);
@@ -203,23 +218,81 @@ const iconPaths={
 function toolIcon(name){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');
  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','tool-icon');svg.setAttribute('aria-hidden','true');
- path.setAttribute('d',iconPaths[name]);svg.append(path);return svg
+ path.setAttribute('d',iconPaths[name==='assets'?'tree':name]);svg.append(path);return svg
+}
+const compactLayout=matchMedia('(max-width: 920px), (max-height: 525px)');
+let panelOpener;
+// Keep the same play control and focus target when the toolbar changes layout.
+const playPosition=document.createComment('巡航播放入口'),routePosition=document.createComment('巡航路线入口');
+$('routeButton').before(routePosition);
+$('present').before(playPosition);
+function positionTourControls(){
+ const route=$('routeButton');
+ if(twinMode&&!embed&&!compactLayout.matches){
+  $('tourDock').querySelector('.dock-title').append(route);route.textContent='编辑路线'
+ }else{routePosition.after(route);route.textContent='巡航路线'}
+ if(compactLayout.matches&&twinMode&&!embed)document.querySelector('.switch-glass').append($('present'));
+ else playPosition.after($('present'))
+}
+compactLayout.addEventListener('change',positionTourControls);
+function returnFocus(control){
+ const target=control?.isConnected&&control.getClientRects().length?control:viewer?.canvas;
+ target?.focus({preventScroll:true})
+}
+function openToolDrawer(){
+ const dialog=$('toolDrawer'),host=$('drawerBody');host.replaceChildren();
+ const opener=$('compactTools');opener.setAttribute('aria-expanded','true');
+ function section(heading){
+  const group=node('section');group.append(node('h3',heading));host.append(group);
+  const actions=node('div',null,'drawer-actions');group.append(actions);return actions
+ }
+ function command(group,label,source){
+  if(!source||source.disabled||source.hidden)return;
+  const b=button(label,()=>{dialog.close();panelOpener=opener;source.click()});group.append(b)
+ }
+ const browse=section('模型浏览');
+ if(twinMode&&!$('nativeViews').hidden){
+  const preset=$('preset').cloneNode(true);preset.removeAttribute('id');preset.value=$('preset').value;
+  preset.onchange=()=>{const original=$('preset');original.value=preset.value;dialog.close();original.dispatchEvent(new Event('change'))};browse.append(field('预设视角',preset))
+ }
+ for(const [key,name] of [['views','视图'],['tree','模型浏览器'],['assets','模型资产'],['props','构件特性']])command(browse,name,document.querySelector('#panels [data-panel="'+key+'"]'));
+ const inspect=section('视角与检查');
+ for(const key of ['pan','zoom','walk','cut','explode','mark']){
+  const source=$('tools').querySelector('[data-tool="'+key+'"]');
+  if(!source||twinMode&&['zoom','walk','explode','mark'].includes(key))continue;
+  command(inspect,source.title,source)
+ }
+ command(inspect,twinMode?'环境与显示':'显示设置',twinMode?$('environmentPanel'):document.querySelector('#reviewMenu [data-panel=settings]'));
+ const actions=section('巡航与记录');
+ command(actions,'巡航路线',$('routeButton'));command(actions,'播放巡航',$('present'));command(actions,'批注',document.querySelector('#reviewActions>[data-panel=notes]'));
+ for(const [id,label] of [['snapshot','保存快照'],['share','分享模型'],['print','打印'],['importModel','导入模型…'],['publish','保存并发布']])command(actions,label,$(id));
+ dialog.showModal();$('closeDrawer').focus({preventScroll:true})
 }
 function tools(){
- const items=[['home','⌂','主页',()=>{viewer.separate(0);isolate=-1;select(-1);scene.camera?applyCamera(scene):viewer.native?($('preset').value='overview',$('preset').onchange()):viewer.home(info.view);activeView='';renderPanel()}],['fit','⊡','拟合',()=>viewer.fit(selected>=0?selected:isolate)],['pan','✥','平移'],['zoom','⊕','缩放'],['orbit','⟳','环绕'],['walk','♙','漫游'],['measure','↔','测量'],['cut','◩','剖切',()=>{setPanel('settings');$('sectionAxis')?.focus()}],['explode','◇','分解',()=>{setPanel('settings');$('explode')?.focus()}],['mark','✎','标记']];
+ const items=[['home','⌂','主页',()=>{viewer.separate(0);isolate=-1;select(-1);scene.camera?applyCamera(scene):twinMode&&homePreset?homePreset():viewer.home(info.view);activeView='';renderPanel()}],['fit','⊡','拟合',()=>viewer.fit(selected>=0?selected:isolate)],['pan','✥','平移'],['zoom','⊕','缩放'],['orbit','⟳','环绕'],['walk','♙','漫游'],['measure','↔','测量'],['cut','◩','剖切',()=>{setPanel('settings');$('sectionAxis')?.focus()}],['explode','◇','分解',()=>{setPanel('settings');$('explode')?.focus()}],['mark','✎','标记']];
  for(const [id,icon,label,action] of items){
   if(embed&&['cut','explode','mark'].includes(id))continue;
   const b=button('',action||(()=>setMode(id)));b.dataset.tool=id;b.hidden=twinMode&&id==='mark';b.title=label;b.append(toolIcon(id),node('span',label));$('tools').append(b)
  }
+ const drawer=button('',openToolDrawer);drawer.id='compactTools';drawer.title='模型工具';drawer.setAttribute('aria-haspopup','dialog');drawer.setAttribute('aria-controls','toolDrawer');drawer.setAttribute('aria-expanded','false');drawer.append(toolIcon('settings'),node('span','工具'));$('tools').append(drawer);
+ const dismissDrawer=()=>{$('toolDrawer').close();returnFocus(drawer)};
+ $('closeDrawer').onclick=dismissDrawer;
+ $('toolDrawer').addEventListener('cancel',event=>{event.preventDefault();dismissDrawer()});
+ $('toolDrawer').addEventListener('close',()=>drawer.setAttribute('aria-expanded','false'));
+ compactLayout.addEventListener('change',()=>{if($('toolDrawer').open&&!compactLayout.matches)$('toolDrawer').close()});
  for(const b of document.querySelectorAll('#panels [data-panel],#reviewActions>button[data-panel="notes"]')){
-  const key=b.dataset.panel;b.replaceChildren(toolIcon(key),node('span',title[key]))
+  const key=b.dataset.panel;b.replaceChildren(toolIcon(key),node('span',b.id==='environmentPanel'?'环境':title[key]))
  }
  for(const [id,label] of [['snapshot','快照'],['share','分享']])$(id).replaceChildren(toolIcon(id),node('span',label));
  setMode('orbit')
 }
 function setMode(next){
  mode=next;measureStart=null;viewer.modeTo(next);
- for(const b of $('tools').children)b.setAttribute('aria-pressed',String(b.dataset.tool===next));
+ for(const b of $('tools').querySelectorAll('[data-tool]')){
+  if(['orbit','pan','walk','zoom','measure','mark'].includes(b.dataset.tool))b.setAttribute('aria-pressed',String(b.dataset.tool===next))
+ }
+ const drawer=$('compactTools'),advanced=['pan','walk','zoom','mark'].includes(next);
+ if(drawer){const label=$('tools').querySelector('[data-tool="'+next+'"]')?.title;drawer.querySelector('span').textContent=advanced?'工具·'+label:'工具'}
  if(next==='measure')notify('依次点击模型表面两点，测量直线距离');
  if(next==='walk')notify('按住左键环顾，W A S D 移动，Q / E 升降');
  if(next==='mark')notify('点击模型表面放置批注')
@@ -229,7 +302,7 @@ function pick(id,p){
  if(mode==='measure'){
   if(viewer.explode){notify('请先将分解距离调为零，再测量原始位置');return}
   if(!measureStart){viewer.clearMeasurement();measurement=null;measureStart=p;notify('请选择第二个测量点',true)}
-  else{const d=viewer.measure(measureStart,p);measurement={point:p.map((x,i)=>(x+measureStart[i])/2),text:d.toFixed(3)+' 模型单位'};measureStart=null;notify('两点直线距离 '+measurement.text);drawLabels()}return
+  else{const d=viewer.measure(measureStart,p);measurement={point:p.map((x,i)=>(x+measureStart[i])/2),text:d.toFixed(3)+(info.units==='m'?' 米':' 模型单位')};measureStart=null;notify('两点直线距离 '+measurement.text);drawLabels()}return
  }
  if(mode==='mark'){if(viewer.explode){notify('请先复原分解，再添加批注');return}inputDialog('批注内容',text=>changeEntry('notes','add',{...entryIdentity(),point:p,text}),300);return}
  if(panel==='tree'||floating){
@@ -238,15 +311,19 @@ function pick(id,p){
  select(id,p);
  if(panel==='tree'||floating)document.querySelector('.row.selected')?.scrollIntoView({block:'nearest'})
 }
-function drawLabels(){labels.replaceChildren();for(const entry of [...scene.notes,...(measurement?[measurement]:[])]){const l=node('span',entry===measurement?entry.text:entry.text+' · '+authorOf(entry));l._point=entry.point;labels.append(l)}viewer.draw()}
-const cubeMatrix=new Matrix4();
+function drawLabels(){labelsDirty=true;labels.replaceChildren();for(const entry of [...scene.notes,...(measurement?[measurement]:[])]){const l=node('span',entry===measurement?entry.text:entry.text+' · '+authorOf(entry));l._point=entry.point;labels.append(l)}viewer.draw()}
+const cubeMatrix=new Matrix4(),previousCamera=new Matrix4(),previousProjection=new Matrix4();
+let labelsDirty=true;
 function frame(camera){
+ if(tour?.playing)return;
+ if(!labelsDirty&&previousCamera.equals(camera.matrixWorld)&&previousProjection.equals(camera.projectionMatrix))return;
+ labelsDirty=false;previousCamera.copy(camera.matrixWorld);previousProjection.copy(camera.projectionMatrix);
  cubeMatrix.makeRotationFromQuaternion(camera.quaternion).transpose();
  const m=cubeMatrix.elements.slice();for(const i of [1,4,6,9])m[i]*=-1;$('cube').style.transform='matrix3d('+m.join(',')+')';
  for(const label of labels.children){const p=viewer.project(label._point);label.hidden=Math.abs(p.z)>1||Math.abs(p.x)>1||Math.abs(p.y)>1;if(!label.hidden){label.style.left=(p.x+1)*50+'%';label.style.top=(1-p.y)*50+'%'}}
 }
 function setPanel(name){
- panel=name;if(twinMode||embed||innerWidth<850)floating=false;$('treeWindow').hidden=!floating;$('side').hidden=!name;renderPanel();
+ panel=name;if(twinMode||embed||innerWidth<850)floating=false;$('treeWindow').hidden=!floating;$('side').hidden=!name;renderPanel();if(twinMode&&selected>=0)componentCard();
  for(const b of document.querySelectorAll('[data-panel]'))b.setAttribute('aria-pressed',String(b.dataset.panel===name||(floating&&b.dataset.panel==='tree')))
 }
 function searchInput(value,placeholder,oninput){
@@ -262,6 +339,7 @@ function renderPanel(){
  if(panel==='views')viewsPanel(container);
  if(panel==='tree')treePanel(container);
  if(panel==='props')propsPanel(container);
+ if(panel==='assets')assets?.panel(container);
  if(panel==='settings')settingsPanel(container);
  if(panel==='notes')notesPanel(container);
  container.scrollTop=scroll
@@ -276,7 +354,7 @@ function viewsPanel(parent){
  parent.append(list);
  function fill(){
   list.replaceChildren();
-  for(const [group,items] of [['项目视图',scene.views],['NWD 预设视图',index.views]]){
+  for(const [group,items] of [['项目视图',scene.views],['源模型预设视图',index.views]]){
    const custom=items===scene.views;if(!items.length)continue;
    const rows=items.map((p,i)=>[p,i]).filter(([p,i])=>(custom||!scene.removedViews?.includes(i))&&p.name.toLowerCase().includes(query.trim().toLowerCase()));
    list.append(node('div',group+' · '+rows.length,'bucket'));
@@ -304,9 +382,30 @@ function viewsPanel(parent){
   }
  }fill()
 }
+let previousSearch={term:'',ids:[],names:''};
+function matchingNodes(term){
+ const names=JSON.stringify(scene.names||{});
+ const prior=previousSearch;
+ if(prior.names===names&&prior.term===term)return prior.ids;
+ const ids=[];
+ function consider(id){
+  const source=tree[id][2],display=nodeName(id);
+  if(String(id)===term||source.toLowerCase().includes(term)||(display!==source&&display.toLowerCase().includes(term)))ids.push(id)
+ }
+ if(prior.names===names&&prior.term&&term.startsWith(prior.term)){
+  for(const id of prior.ids)consider(id);
+  // A source ID is an exact match even when the shorter query matched no name.
+  const numeric=Number(term);
+  if(Number.isSafeInteger(numeric)&&numeric>=0&&numeric<tree.length&&String(numeric)===term&&!ids.includes(numeric)){
+   ids.push(numeric);ids.sort((a,b)=>a-b)
+  }
+ }else for(let id=0;id<tree.length;id++)consider(id);
+ previousSearch={term,ids,names};return ids
+}
 function treePanel(parent){
  const bar=node('div',null,'treeActions'),list=node('div');
- parent.append(searchInput(treeQuery,'搜索名称或源节点编号',s=>{treeQuery=s;limit=80;fill()}),bar,list);
+ let removed,fragment,searchTimer;
+ parent.append(searchInput(treeQuery,'搜索名称或源节点编号',s=>{treeQuery=s;limit=80;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(list.isConnected)fill()},100)}),bar,list);
  if(editable()){
   const del=button('删除构件',()=>removeNode(selected),'delete-node',selected<0?'先选择一个构件':'删除所选构件及其子节点');
   del.disabled=selected<0;bar.append(del)
@@ -320,10 +419,10 @@ function treePanel(parent){
  if(scene.hidden.length)bar.append(button('全部显示',()=>change(()=>{scene.hidden=[]})));
  if(editable()&&edits.length)bar.append(button('撤销',()=>undo()));if(editable()&&redos.length)bar.append(button('重做',()=>undo(true)));
  function row(id,depth,flat=false){
-  if(ancestor(id,removedNodes())>=0)return;
+  if(ancestor(id,removed)>=0)return;
   const item=tree[id],group=children.has(id),r=node('div',null,'row');
   const focus=viewer.iso,other=focus>=0&&!below(id,focus)&&!below(focus,id);
-  r.classList.toggle('context-row',other);r.classList.toggle('muted',ancestor(id,scene.hidden)>=0);r.classList.toggle('selected',id===selected);
+  r.classList.toggle('context-row',other);r.classList.toggle('selected',id===selected);
   r.style.paddingLeft=Math.min(depth*12,105)+'px';
   const b=button(group?(expanded.has(id)?'▾':'▸'):'·',()=>{if(expanded.has(id))expanded.delete(id);else expanded.add(id);if(flat){treeQuery='';for(let p=item[0];p>=0;p=tree[p][0])expanded.add(p);renderPanel()}else fill()},'toggle',group?'展开 / 收起':'叶节点');b.disabled=!group;
   const label=button(nodeName(id),e=>{
@@ -345,29 +444,34 @@ function treePanel(parent){
   };const alternate=ancestor(id,suppressedPoses)>=0,hidden=ancestor(id,scene.hidden)>=0,mixed=!hidden&&scene.hidden.some(n=>below(n,id));
   const eye=button('',()=>alternate&&!hidden?select(id):toggleHidden(id),'visibility',hidden?'显示图层':alternate?'查看此吊臂姿态':'隐藏图层');
   eye.setAttribute('aria-label',(hidden?'显示 ':alternate?'查看此姿态 ':'隐藏 ')+nodeName(id));r.classList.toggle('muted',hidden||alternate);eye.dataset.state=hidden||alternate?'hidden':mixed?'mixed':'visible';
-  r.append(b,label,eye);list.append(r);
+  r.append(b,label,eye);fragment.append(r);
   if(!flat&&group&&expanded.has(id)){
    const ids=children.get(id),n=limits.get(id)||60;
    const visible=ids.slice(0,n);const picked=selected>=0&&ids.find(child=>below(selected,child));
    if(picked&&!visible.includes(picked))visible.push(picked);for(const child of visible)row(child,depth+1);
-   if(n<ids.length)list.append(button('展开更多子节点（'+(ids.length-n)+'）',()=>{limits.set(id,n+100);fill()},'wide'))
+   if(n<ids.length)fragment.append(button('展开更多子节点（'+(ids.length-n)+'）',()=>{limits.set(id,n+100);fill()},'wide'))
   }
  }
  function fill(){
-  list.replaceChildren();const term=treeQuery.trim().toLowerCase();
-  if(term){let count=0;for(let i=0;i<tree.length;i++){if(!nodeName(i).toLowerCase().includes(term)&&!tree[i][2].toLowerCase().includes(term)&&String(i)!==term)continue;if(ancestor(i,removedNodes())>=0)continue;if(++count<=limit)row(i,0,true)}
-   list.prepend(node('div',count+' 个匹配节点','searchCount'));if(count>limit)list.append(button('加载更多',()=>{limit+=80;fill()},'wide'))
+  removed=removedNodes();fragment=document.createDocumentFragment();
+  const term=treeQuery.trim().toLowerCase();
+  if(term){const ids=matchingNodes(term);
+   const visible=removed.length?ids.filter(id=>ancestor(id,removed)<0):ids,count=visible.length;
+   for(const id of visible.slice(0,limit))row(id,0,true);
+   fragment.prepend(node('div',count+' 个匹配节点','searchCount'));if(count>limit)fragment.append(button('加载更多',()=>{limit+=80;fill()},'wide'))
   }else row(0,0);
-  if(editable()&&scene.removed.length){list.append(node('div','已删除 · '+scene.removed.length,'bucket'));for(const id of scene.removed)list.append(button('恢复　'+nodeName(id),()=>change(()=>{scene.removed=scene.removed.filter(n=>n!==id)}),'wide'))}
+  if(editable()&&scene.removed.length){fragment.append(node('div','已删除 · '+scene.removed.length,'bucket'));for(const id of scene.removed)fragment.append(button('恢复　'+nodeName(id),()=>change(()=>{scene.removed=scene.removed.filter(n=>n!==id)}),'wide'))}
+  list.replaceChildren(fragment)
  }fill()
 }
 function propsPanel(p){
  if(selected<0){p.append(node('p','点击模型表面或在模型浏览器中选择一个构件。','empty'));return}
  const id=selected,r=tree[id],dl=node('dl'),keys=[];for(let i=id;i>=0;i=tree[i][0])keys.unshift(nodeName(i));
  const fields=[['名称',nodeName(id)],['源节点',id],['类型',r[3]||'模型'],['所属层级',keys.join(' / ')],['下级节点',r[1]-id]];
- if(r[4])fields.push(['包围盒尺寸（模型单位）',[0,1,2].map(k=>(r[4][k+3]-r[4][k]).toFixed(3)).join(' × ')]);
- if(point)fields.push(['点选坐标（模型单位）',point.map(x=>x.toFixed(3)).join(', ')]);
+ if(r[4])fields.push(['包围盒尺寸（'+(info.units==='m'?'米':'模型单位')+'）',[0,1,2].map(k=>(r[4][k+3]-r[4][k]).toFixed(3)).join(' × ')]);
+ if(point)fields.push(['点选坐标（'+(info.units==='m'?'米':'模型单位')+'）',point.map(x=>x.toFixed(3)).join(', ')]);
  for(const [k,s] of fields)dl.append(node('dt',k),node('dd',s));p.append(dl,button('拟合到构件',()=>viewer.fit(id),'wide'))
+ assets?.card(p,id);
  if(editable())p.append(button('修改名称',()=>{
   const input=node('input');input.maxLength=120;input.value=nodeName(id);
   showDialog('修改构件名称',input,()=>{
@@ -377,22 +481,37 @@ function propsPanel(p){
  },'wide'))
 }
 function settingsPanel(p){
+ function group(title){const box=node('fieldset');box.append(node('legend',title));p.append(box);return box}
+ if(twinMode&&viewer.light){
+  const environment=group('环境与照明');
+  const light=viewer.light,weather=node('select');weather.id='platformWeather';
+  for(const [key,climate] of Object.entries(weatherPresets))weather.add(new Option(climate.label,key));
+  weather.value=light.weather;weather.onchange=()=>light.setWeather(weather.value);
+  environment.append(field('场景天气（模拟）',weather));
+  if(light.fixtures.length){
+   const lamps=node('input');lamps.id='platformLights';lamps.type='checkbox';lamps.checked=light.lampsOn;
+   lamps.onchange=()=>light.setWeather(light.weather,lamps.checked);
+   environment.append(field('现场灯具 · '+light.fixtures.length+' 盏',lamps))
+  }
+ }
+ const display=group('模型显示');
  if(craneAssemblies.length){
   const all=node('input');all.type='checkbox';all.checked=showCranePoses;
   all.onchange=()=>{showCranePoses=all.checked;filterScene();renderPanel()};
-  p.append(field('叠加显示吊臂全部工况',all))
+  display.append(field('叠加显示吊臂全部工况',all))
  }
+ const inspection=group('剖切与分解');
  const axis=node('select');axis.id='sectionAxis';for(const [v,s] of [['','关闭'],['x','X · 左右'],['y','Y · 高度'],['z','Z · 前后']])axis.add(new Option(s,v));
- axis.value=scene.section?.axis||'';p.append(field('剖切方向',axis));
+ axis.value=scene.section?.axis||'';inspection.append(field('剖切方向',axis));
  axis.onchange=()=>change(()=>{const a=axis.value,k='xyz'.indexOf(a),b=tree[0][4];scene.section=a?{axis:a,value:(b[k]+b[k+3])/2}:null});
  if(scene.section){const r=node('input'),k='xyz'.indexOf(scene.section.axis),b=tree[0][4];r.type='range';r.min=b[k];r.max=b[k+3];r.step='.05';r.value=scene.section.value;
-  const output=node('small',Number(r.value).toFixed(2)+' 模型单位');r.oninput=()=>{scene.section.value=Number(r.value);output.textContent=Number(r.value).toFixed(2)+' 模型单位';viewer.section(scene.section);markDirty()};p.append(field('剖切位置',r),output)
+  const output=node('small',Number(r.value).toFixed(2)+' 模型单位');r.oninput=()=>{scene.section.value=Number(r.value);output.textContent=Number(r.value).toFixed(2)+' 模型单位';viewer.section(scene.section);markDirty()};inspection.append(field('剖切位置',r),output)
  }
- const dist=node('input');dist.id='explode';dist.type='range';dist.min=0;dist.max=2;dist.step='.05';dist.value=viewer.explode||0;dist.onchange=()=>viewer.separate(Number(dist.value));p.append(field('按源图层分解',dist));
- const detail=node('select');detail.add(new Option('自动按距离加载','auto'));detail.add(new Option('当前可见区域原始精度','full'));detail.value=viewer.full?'full':'auto';detail.onchange=()=>{viewer.full=detail.value==='full';viewer.queueDetail()};p.append(field('模型精度',detail));
+ const dist=node('input');dist.id='explode';dist.type='range';dist.min=0;dist.max=2;dist.step='.05';dist.value=viewer.explode||0;dist.onchange=()=>viewer.separate(Number(dist.value));inspection.append(field('按源图层分解',dist));
+ const detail=node('select');detail.add(new Option('自动按距离加载','auto'));detail.add(new Option('当前可见区域原始精度','full'));detail.value=viewer.full?'full':'auto';detail.onchange=()=>{viewer.full=detail.value==='full';viewer.queueDetail()};display.append(field('模型精度',detail));
  const line=node('input');line.type='checkbox';line.checked=!!(viewer.wireOnly||viewer.paint.wireframe);line.onchange=()=>{
   if(viewer.presentation&&viewer.outlines&&!viewer.explode){viewer.wireOnly=line.checked;filterScene();return}
-  viewer.paint.wireframe=line.checked;for(const g of viewer.groups)for(const o of g.children)if(o.isMesh&&!o.userData.ghostOnly)o.material.wireframe=line.checked;viewer.draw()};p.append(field('线框显示',line));
+  viewer.paint.wireframe=line.checked;for(const g of viewer.groups)for(const o of g.children)if(o.isMesh&&!o.userData.ghostOnly)o.material.wireframe=line.checked;viewer.draw()};display.append(field('线框显示',line));
  p.append(button('全屏浏览',()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>notify(e.message))},'wide'))
 }
 function notesPanel(p){
@@ -414,7 +533,7 @@ async function publish(){
  const before=JSON.stringify(scene),previousIsolation=isolate;
  const snapshot=structuredClone({...scene,removedViews:scene.removedViews||[],hidden:effectiveHidden(),camera:viewer.cameraState(),environment:viewer.light?.preset||environment});
  try{
-  if(!managementToken)managementToken=(await getJSON('/api/admin/state')).token;
+  if(!managementToken)managementToken=(await getJSON('/api/admin/edit-session')).token;
   const r=await request('/api/admin/nwd-scene',{method:'POST',headers:{'Content-Type':'application/json','X-Management-Token':managementToken},body:JSON.stringify({model,digest:index.digest,base:revision,scene:snapshot})});
   revision=(await r.json()).revision;remoteRemoved=[];remoteRevision=0;try{localStorage.setItem(publicationKey,JSON.stringify([index.digest,revision]))}catch{}
   baseline=JSON.stringify(snapshot);
@@ -423,13 +542,14 @@ async function publish(){
  }catch(e){notify(e.message,true)}finally{publishing=false;revisionLabel()}
 }
 async function init(){
- const [session,catalog]=await Promise.all([getJSON('/api/auth/session'),getJSON('/api/nwd/models')]);
+ const header=document.querySelector('product-header');
+ const [session,catalog]=await Promise.all([header.initialData('/api/auth/session'),getJSON('/api/nwd/models')]);
  reviewLogin=session.login||'';namedEditor=session.role==='editor'&&!!reviewLogin;
  reviewAuthor=session.name||session.login||({viewer:'普通用户',editor:'专业编辑',admin:'管理员'}[session.role]);
  admin=!embed&&rev==='latest'&&session.role==='admin';
  if(admin){
   const {setupImport}=await import('./model-import.js');
-  setupImport({request,getJSON,notify,button,node,showDialog,dirty:()=>dirty&&admin})
+  setupImport({request,getJSON,notify,button,node,showDialog,dirty:()=>dirty&&admin,login:session.login||session.role})
  }
  const models=catalog;info=models.find(m=>m.id===model);
  if(!info&&models.length&&!params.has('model')){const url=new URL(location.href);url.searchParams.set('model',models[0].id);location.replace(url);return}
@@ -437,39 +557,123 @@ async function init(){
  for(const m of models)$('model').add(new Option(m.name,m.id));$('model').value=model;
  $('model').onchange=()=>{if(dirty&&!confirm('离开将丢弃未发布修改，继续切换？')){$('model').value=model;return}dirty=false;location.assign((twinMode?'/twin.html':'/nwd.html')+'?model='+encodeURIComponent($('model').value))};
  if(!['k','l'].includes(model))document.querySelector('.platform-id small').textContent='工程模型数字孪生';
- $('source').textContent=info.source;document.title=info.name+' · NWD 模型审查';
+ const reviewTitle=/\.nwd$/i.test(info.source)?'NWD 模型审查':'工程模型审查';
+ $('reviewLink').textContent=reviewTitle;document.title=info.name+' · '+(twinMode?'数字孪生':reviewTitle);
  await initAssetCache(session);
- const [meta,published]=await Promise.all([getJSON(endpoint('index')),getJSON(endpoint('scene')+'&rev='+encodeURIComponent(rev))]);index=meta;revision=published.revision;
+ const nativeInfo=['k','l'].includes(model)?fetch('/api/platforms/'+encodeURIComponent(model)+'/index.json').then(r=>r.ok?r.json():null).catch(()=>null):null;
+ const [meta,published,native]=await Promise.all([getJSON(endpoint('index')),getJSON(endpoint('scene')+'&rev='+encodeURIComponent(rev)),nativeInfo]);index=meta;revision=published.revision;
  scene={hidden:[],removed:[],views:[],notes:[],...published.scene};baseline=JSON.stringify(scene);
- const native=!['k','l'].includes(model)?null:await fetch('/api/platforms/'+encodeURIComponent(model)+'/index.json').then(r=>r.ok?r.json():null).catch(()=>null);
  const authored=native?.sourceTree===index.tree;
  tree=await getJSON(endpoint('asset')+'&id='+index.tree);children=new Map();
  for(let i=1;i<tree.length;i++){const p=tree[i][0];if(!children.has(p))children.set(p,[]);children.get(p).push(i)}
+ assets=twinAssets({model,tree,children,info,request:getJSON,
+  pickNode:id=>{if(ancestor(id,removedNodes())>=0){notify('该构件已从当前发布版本移除');return}select(id);fitIsolation(id);if(!twinMode)setPanel('props')},
+  isolateNode:id=>{isolate=id;select(id);fitIsolation(id)}
+ });
+ $('assetsButton').hidden=!Object.keys(info.assetCounts||{}).length;
  craneAssemblies=findCraneAssemblies();
- const presets=new Map(),renderers=new Map();let switching=false,reviewDraft=null;environment=scene.environment||'overview';
+ const presets=new Map(),renderers=new Map(),liveViews=new Set();let switching=false,reviewDraft=null;environment=scene.environment||'overview';
+ function graphicsMessage(message,retry){
+  const box=$('graphicsRecovery');
+  $('graphicsMessage').textContent=message;box.hidden=!message;
+  document.body.classList.toggle('graphics-unavailable',!!message&&!viewer);
+  $('retryGraphics').onclick=retry||(()=>location.reload())
+ }
+ function graphicsChanged(view){
+  if(view!==viewer||view.inactive)return;
+  if(view.graphics.lost&&tour?.playing)$('exitFilm').click();
+  graphicsMessage(view.graphics.lost?'三维显示已中断，正在等待浏览器恢复。':'')
+ }
+ let suspendedViews=[];
+ window.addEventListener('pagehide',event=>{
+  if(event.persisted){
+   suspendedViews=[...liveViews].filter(view=>!view.inactive);
+   for(const view of suspendedViews){view.setActive(false);if(mobileGraphics())view.graphics.suspend()}
+   return
+  }
+  for(const view of liveViews)view.dispose(true);
+  liveViews.clear()
+ });
+ window.addEventListener('pageshow',event=>{
+  if(!event.persisted)return;
+  for(const view of suspendedViews){view.graphics.resume();view.setActive(true);graphicsChanged(view)}
+  suspendedViews=[]
+ });
  async function rendererFor(twin){
-  if(renderers.has(twin))return renderers.get(twin);
+  if(renderers.has(twin)){const view=renderers.get(twin);view.graphics.resume();return view}
   const high=twin&&authored,canvas=$(twin?'canvas':'reviewCanvas');
   const view=new NwdRenderer(canvas,tree,index,asset,pick,msg=>{if(view===viewer)$('progress').textContent=msg},c=>{if(view===viewer)frame(c)},high,twin);
+  view.graphicsChanged=()=>graphicsChanged(view);liveViews.add(view);
+  try{
+   await loadOverview(view,twin,high);
+   renderers.set(twin,view);return view
+  }catch(error){
+   liveViews.delete(view);view.dispose(true);canvas.replaceWith(canvas.cloneNode(false));throw error
+  }
+ }
+ async function loadOverview(view,twin,high){
+  const signal=view.lifecycle.signal,additions=new Map();
+  let initial;
   view.filter(displayHidden(),removedNodes(),-1,-1);
   if(high){
-   await openPlatform(view,model,new AbortController().signal,(name,title,apply)=>{
-    presets.set(name,{title,apply});$('preset').add(new Option(title,name))
-   },(done,total)=>{$('status').textContent='载入平台模型 '+done+' / '+total},native)
+   await openPlatform(view,model,signal,(name,title,apply,camera)=>{
+    additions.set(name,{title,apply,camera})
+   },(done,total,warning)=>{
+    const bar=$('filmLoadProgress');if(bar.max!==total)bar.max=total;bar.value=done;
+    view.platformProgress=[done<total?'平台分块 '+done+' / '+total:'',warning].filter(Boolean).join(' · ');
+    if(view===viewer&&!view.inactive){$('progress').textContent=view.platformProgress;$('retryChunks').hidden=!view.platformHasErrors}
+    else if(!viewer)$('status').textContent=view.platformProgress||'正在载入平台模型…'
+   },native);
+   const applyEnvironment=view.platformEnvironment;
+   view.platformEnvironment=name=>{applyEnvironment(name);$('preset').value=name}
   }else{
-   const [overview,members]=await Promise.all([asset(index.overview),index.members?asset(index.members):null]);
+   const [[overview,normals],members]=await Promise.all([view.readGeometry(index.overview,signal),index.members?asset(index.members,signal):null]);
+   signal.throwIfAborted();
    if(members)view.attachMembers(members);
-   view.overview=view.unpack(overview);view.home(info.view)
+   view.overview=view.unpack(overview,null,normals);view.home(info.view);
+   if(twin&&/\.rvm$/i.test(info.source)){
+    const areas=[['overview','上部甲板','UPPERDECK'],['lower','下部甲板','LOWERDECK']];
+    view.platformEnvironment=name=>{view.light.set('model',name);$('preset').value=name};
+    for(const [key,title,deck] of areas){
+     // Instrument and safety zones follow the deck footprint even when pipes extend off deck.
+     let id=-1;
+     for(const discipline of ['INST','SAFE','PIPE']){
+      const zone=new RegExp('^/'+discipline+'[-_]'+deck+'(?:[-_]|$)','i');
+      id=tree.findIndex(n=>n[4]&&zone.test(n[2]));if(id>=0)break
+     }
+     if(id<0)continue;
+     const bounds=new Box3(new Vector3().fromArray(tree[id][4]),new Vector3().fromArray(tree[id][4],3));
+     const camera=aspect=>view.fitCamera(bounds,new Vector3(.9,.58,1.1),aspect);
+     const apply=()=>{view.platformEnvironment(key);view.setCamera(camera())};
+     additions.set(key,{title,apply,camera})
+    }
+    if(additions.size){
+     additions.set('all',{title:'整个平台',apply:()=>{view.platformEnvironment('all');view.home(info.view)}});
+     initial=additions.values().next().value.apply
+    }
+   }
   }
-  renderers.set(twin,view);return view
+  signal.throwIfAborted();
+  for(const [key,preset] of additions){presets.set(key,preset);$('preset').add(new Option(preset.title,key))}
+  initial?.();
+  if(twin&&presets.size){
+   const first=presets.has('overview')?'overview':presets.keys().next().value;
+   homePreset=()=>{$('preset').value=first;presets.get(first).apply()}
+  }
  }
  function dock(){
   const visible=twinMode&&tour&&!embed;$('tourDock').hidden=!visible;
   if(!visible)return;
-  $('stops').replaceChildren(...tour.stops.map((name,i)=>button(name,()=>tour.preview(i),'stop',name)))
+  const stops=tour.stops;
+  $('present').disabled=$('dockPlay').disabled=!stops.length;
+  $('stops').replaceChildren(...stops.map((name,i)=>button(name,()=>{
+   tour.preview(i);
+   for(const item of $('stops').children)item.removeAttribute('aria-current');
+   $('stops').children[i]?.setAttribute('aria-current','step')
+  },'stop',name)))
  }
  function showChrome(twin){
-  const review=!twin&&!embed;document.body.classList.toggle('review-mode',review);
+  const review=!twin&&!embed;document.body.classList.toggle('review-mode',review);positionTourControls();
   if(review){
    document.body.insertBefore($('tools'),document.querySelector('body>footer'));
    for(const id of ['snapshot','share'])$('reviewActions').insertBefore($(id),$('reviewActions').querySelector('details'))
@@ -477,12 +681,15 @@ async function init(){
    stage.append($('tools'));for(const id of ['snapshot','share'])$('reviewMenu').append($(id))
   }
   document.body.classList.toggle('overview-mode',twin&&!embed);
-  $('platformName').textContent=info.name;$('nativeViews').hidden=!viewer.native||embed;
+  $('retryChunks').hidden=!viewer.platformHasErrors;
+  $('environmentPanel').hidden=!twin||embed;
+  if(twin)$('panels').prepend($('nativeViews'));else stage.append($('nativeViews'));
+  $('platformName').textContent=info.name;$('nativeViews').hidden=!twin||!presets.size||embed;
   $('canvas').hidden=!twin;$('reviewCanvas').hidden=twin;
   for(const [id,active] of [['overviewLink',twin],['reviewLink',!twin]]){
    if(active)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current')
   }
-  document.title=info.name+' · '+(twin?'数字孪生':'NWD 模型审查')
+  document.title=info.name+' · '+(twin?'数字孪生':reviewTitle)
  }
  async function workspace(twin){
   if(savingEntry){notify('正在保存审查记录，请稍后切换');return false}
@@ -506,54 +713,86 @@ async function init(){
     reviewDraft=null;isolate=-1
    }
    const pose=old?.cameraState()||scene.camera;
-   if(old&&old!==next){old.separate(0);old.inactive=true;old.ready=false;old.clearMeasurement();measurement=null;measureStart=null}
-   viewer=next;viewer.inactive=false;twinMode=twin;next.canvas.classList.remove('staging');showChrome(twin);
-   if(pose){viewer.platformEnvironment?.(environment);viewer.setCamera(pose);$('preset').value=environment}
+   if(old&&old!==next){old.separate(0);old.setActive(false);if(mobileGraphics())old.graphics.suspend();old.ready=false;old.clearMeasurement();measurement=null;measureStart=null}
+   viewer=next;viewer.setActive(true);$('progress').textContent=viewer.platformProgress||'';twinMode=twin;next.canvas.classList.remove('staging');showChrome(twin);
+   if(pose){
+    viewer.platformEnvironment?.(environment);
+    viewer.setCamera(pose);$('preset').value=environment
+   }
    // openPlatform has already selected its initial preset; do not reset after loading.
    if(twin&&!tour){tour=createTour(viewer,presets,index.views.filter((_,i)=>!scene.removedViews?.includes(i)),model,[index.digest,session.login||session.role].join('.'),notify,info.name)}
    viewer.ready=true;update();viewer.queueDetail();setMode('orbit');dock();
    floating=!twin&&!embed&&innerWidth>=1120;
-   setPanel(innerWidth<850||embed?null:twin?'tree':'views');
+   setPanel(innerWidth<850||embed||twin?null:'views');
    const mark=$('tools').querySelector('[data-tool=mark]');if(mark)mark.hidden=twin;
    if(!embed)history.replaceState(null,'',twin?$('overviewLink').href:$('reviewLink').href);
-   $('status').hidden=true;$('present').disabled=false;return true
-  }catch(error){const canvas=$(twin?'canvas':'reviewCanvas');canvas.classList.remove('staging');if(old)showChrome(twinMode);notify(error.message,true);console.error(error);return false}finally{switching=false}
+   $('status').hidden=true;graphicsChanged(viewer);$('present').disabled=twin&&!tour?.stops.length;return true
+  }catch(error){
+   const canvas=$(twin?'canvas':'reviewCanvas');canvas.classList.remove('staging');
+   if(old)showChrome(twinMode);
+   if(error.name==='AbortError')return false;
+   if(/WebGL/i.test(error.message)){
+    $('status').hidden=true;
+    graphicsMessage('此浏览器暂时无法使用 WebGL 2。可重新载入三维，或打开工程图纸。',old?()=>workspace(twin):null);
+    return false
+   }
+   notify(error.message,true);
+   $('status').append(' ',button('重新载入',()=>old?workspace(twin):location.reload()));
+   console.error(error);return false
+  }finally{switching=false}
  }
  for(const [id,twin] of [['overviewLink',true],['reviewLink',false]]){
   const url=new URL(location.href);url.pathname=twin?'/twin.html':'/nwd.html';url.searchParams.delete('workspace');url.searchParams.set('model',model);$(id).href=url;
-  $(id).onclick=e=>{if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;e.preventDefault();if(twin!==twinMode)workspace(twin)}
+  $(id).onclick=e=>{if(!viewer||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;e.preventDefault();if(twin!==twinMode)workspace(twin)}
  }
- $('preset').onchange=()=>presets.get($('preset').value)?.apply();
- $('present').onclick=$('dockPlay').onclick=async()=>{if(twinMode||await workspace(true))tour?.start()};
+ $('preset').onchange=()=>{
+  for(const item of $('stops').children)item.removeAttribute('aria-current');
+  presets.get($('preset').value)?.apply()
+ };
+ $('present').onclick=$('dockPlay').onclick=async event=>{
+  const trigger=event.currentTarget;
+  if(twinMode){tour?.start({trigger});return}
+  if(switching)return;
+  const fullscreen=requestTourFullscreen();
+  const ready=await workspace(true),entered=await fullscreen;
+  if(ready){
+   if(!entered||document.fullscreenElement)tour.start({fullscreen,trigger})
+  }else if(entered&&document.fullscreenElement)document.exitFullscreen().catch(()=>{})
+ };
+ $('retryChunks').onclick=()=>viewer.retryPlatform?.();
  $('selectionContext').onclick=()=>{viewer.context=!viewer.context;filterScene();renderPanel()};
  $('deleteSelection').onclick=()=>removeNode(selected);
  $('clearSelection').onclick=()=>{isolate=-1;select(-1)};
- $('closeCard').onclick=()=>{$('componentCard').hidden=true};
+ $('closeCard').onclick=()=>{$('componentCard').hidden=true;returnFocus(viewer.canvas)};
  $('film').addEventListener('routechange',dock);
  if(!await workspace(twinMode))return;
  tools();
- if(!twinMode&&params.get('tree')===index.tree){
+ const find=params.get('find')?.trim().slice(0,240);
+ if(find&&twinMode){treeQuery=find;setPanel('tree')}
+
+ const sharedTree=params.get('tree');
+ if(sharedTree&&(sharedTree===index.tree||index.compatibleNodeTrees?.includes(sharedTree))){
   const entry=params.get('node'),id=entry===null?-1:Number(entry);
   if(Number.isInteger(id)&&id>=0&&id<tree.length&&ancestor(id,[...scene.hidden,...scene.removed])<0){
    for(let parent=tree[id][0];parent>=0;parent=tree[parent][0])expanded.add(parent);
-   viewer.context=params.get('context')!=='0';if(embed)isolate=id;select(id);viewer.fit(id);
+   viewer.context=params.get('context')!=='0';if(embed||twinMode&&!viewer.context)isolate=id;select(id);fitIsolation(id);
    document.querySelector('.row.selected')?.scrollIntoView({block:'nearest'})
-  }
-  const raw=new URLSearchParams(location.hash.slice(1)).get('camera');
+  }else if(twinMode&&entry!==null)notify('该构件已从当前发布视图移除或隐藏');
+  const raw=!twinMode&&new URLSearchParams(location.hash.slice(1)).get('camera');
   if(raw){
    const n=raw.split(',').map(Number);
    if(n.length===10&&n.every(v=>Number.isFinite(v)&&Math.abs(v)<1e8)&&Math.hypot(n[0]-n[3],n[1]-n[4],n[2]-n[5])>.001&&Math.hypot(...n.slice(6,9))>.01&&n[9]>=1&&n[9]<=175){
     viewer.setCamera({eye:n.slice(0,3),target:n.slice(3,6),up:n.slice(6,9),fov:n[9]})
    }
   }
- }
+ }else if(twinMode&&params.has('node'))notify('模型目录版本已变化，请在平台构件目录中重新定位');
  let checking=false;
  async function refreshScene(){
-  if(rev!=='latest'||document.hidden||!viewer.ready||checking||switching)return;
+  if(rev!=='latest'||document.hidden||!viewer.ready||checking||switching||tour?.playing)return;
   checking=true;
   try{
    const fresh=await getJSON(endpoint('scene')+'&rev=latest');
-   if(fresh.revision<=revision||switching)return;
+   if(fresh.revision<=revision||switching||tour?.playing)return;
    if(publishing||savingEntry)return;
    if(dirty&&editable()){
     if(remoteRevision!==fresh.revision){remoteRemoved=fresh.scene.removed||[];remoteRevision=fresh.revision;update();renderPanel()}
@@ -570,11 +809,14 @@ async function init(){
  document.addEventListener('visibilitychange',refreshScene);window.addEventListener('focus',refreshScene);
  setInterval(refreshScene,10000);
  for(const b of document.querySelectorAll('[data-panel]'))b.onclick=async()=>{
+  panelOpener=compactLayout.matches&&!embed?$('compactTools'):(b.closest('details.action-menu')?.querySelector('summary')||b);
+  b.closest('details.action-menu')?.removeAttribute('open');
   if(b.dataset.panel==='tour'&&!twinMode&&!await workspace(true))return;
   if(!twinMode&&!embed&&b.dataset.panel==='tree'&&innerWidth>=850){floating=!floating;setPanel(panel==='tree'?null:panel)}
-  else setPanel(b.dataset.panel===panel?null:b.dataset.panel)
+  else setPanel(b.dataset.panel===panel?null:b.dataset.panel);
+  if(panel&&!floating)$('sideTitle').focus({preventScroll:true});else if(floating)$('closeTree').focus({preventScroll:true});else returnFocus(panelOpener)
  };
- $('close').onclick=()=>setPanel(null);$('closeTree').onclick=()=>{floating=false;setPanel(panel)};
+ $('close').onclick=()=>{setPanel(null);returnFocus(panelOpener)};$('closeTree').onclick=()=>{floating=false;setPanel(panel);returnFocus(panelOpener)};
  const win=$('treeWindow'),grip=$('treeGrip');
  function clampTree(x=win.offsetLeft,y=win.offsetTop){
   if(win.hidden)return;
@@ -585,7 +827,7 @@ async function init(){
  matchMedia('(max-width:849px)').addEventListener('change',event=>{
   if(event.matches&&!twinMode){floating=false;setPanel(null)}
  });
- $('reviewCanvas').ondblclick=()=>{if(mode==='orbit'&&selected>=0)viewer.fit(selected)};
+ stage.addEventListener('dblclick',e=>{if(e.target.id==='reviewCanvas'&&mode==='orbit'&&selected>=0)viewer.fit(selected)});
  grip.onpointerdown=e=>{
   if(e.target.closest('button'))return;
   const x=e.clientX-win.offsetLeft,y=e.clientY-win.offsetTop;grip.setPointerCapture(e.pointerId);
@@ -594,10 +836,25 @@ async function init(){
  };
  for(const b of $('cube').children)b.onclick=()=>viewer.face(b.dataset.face);
  $('share').onclick=share;$('publish').onclick=publish;$('print').onclick=()=>window.print();
- $('snapshot').onclick=()=>{const link=node('a');link.download=info.name+'-快照.png';const out=document.createElement('canvas');out.width=viewer.canvas.width;out.height=viewer.canvas.height;const ctx=out.getContext('2d');ctx.fillStyle='#e2eaf0';ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(viewer.canvas,0,0);
+ $('snapshot').onclick=()=>{const link=node('a');link.download=info.name+'-快照.png';const out=document.createElement('canvas');out.width=viewer.canvas.width;out.height=viewer.canvas.height;const ctx=out.getContext('2d');viewer.gl.render(viewer.scene,viewer.camera);ctx.fillStyle='#e2eaf0';ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(viewer.canvas,0,0);
  for(const l of labels.children){if(l.hidden)continue;const p=viewer.project(l._point);ctx.font='16px sans-serif';ctx.fillStyle='#17384c';ctx.fillText(l.textContent,(p.x+1)*out.width/2,(1-p.y)*out.height/2)}
  link.href=out.toDataURL();link.click()};
- document.addEventListener('keydown',e=>{if(tour?.playing||$('dialog').open||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;if(e.key==='Escape'){if(selected>=0||isolate>=0){isolate=-1;select(-1)}else if(mode!=='orbit')setMode('orbit');else if(floating){floating=false;setPanel(panel)}else setPanel(null);return}if(e.key.toLowerCase()==='f')viewer.fit(selected);if(editable()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo(e.shiftKey)}});
+ document.addEventListener('keydown',e=>{
+  if(tour?.playing||$('dialog').open||$('toolDrawer').open||e.defaultPrevented)return;
+  if(e.key==='Escape'){
+   const menu=document.querySelector('details.action-menu[open]');
+   if(menu){menu.open=false;returnFocus(menu.querySelector('summary'))}
+   else if(floating)$('closeTree').click();
+   else if(panel)$('close').click();
+   else if(mode!=='orbit')setMode('orbit');
+   else if(selected>=0||isolate>=0){isolate=-1;select(-1);returnFocus(viewer.canvas)}
+   return
+  }
+  if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
+  if(!e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='f')viewer.fit(selected);
+  if(editable()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo(e.shiftKey)}
+ });
+
  window.addEventListener('beforeunload',e=>{if((dirty&&editable())||reviewDraft?.dirty){e.preventDefault();e.returnValue=''}})
 }
 init().catch(e=>{notify(e.message,true);console.error(e)});

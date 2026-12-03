@@ -2,6 +2,10 @@
   const dialog = $('#sheetPrintDialog'), manual = new Set();
   let matches = [], current, version, loadingError, requestNumber = 0;
   const scope = () => dialog.querySelector('input[name="printScope"]:checked').value;
+  const fold = value => (value || '').normalize('NFKC').toUpperCase().replace(/\s*[-–—]\s*/g,'-').trim();
+  function printLabel(row) {
+    return [shortCode(row.code),S.editions?.get(row.id)].filter(Boolean).join(' · ');
+  }
   function selection() {
     if (scope() === 'manual') return S.catalog.filter(row => manual.has(row.id));
     return scope() === 'matches' ? matches : current ? [current] : [];
@@ -14,20 +18,22 @@
     $('#preparePrint').disabled = !rows.length;
   }
   function showManual() {
-    const q = $('#manualPrintQuery').value.trim().toLowerCase();
+    const q = fold($('#manualPrintQuery').value);
     const list = $('#manualPrintList'); list.replaceChildren();
     for (const row of S.catalog) {
-      if (![row.code,row.title,row.platform].join(' ').toLowerCase().includes(q)) continue;
+      const filename = row.source?.split(/[\\/]/).pop();
+      const values = [filename,row.code,row.title,row.platform,S.editions?.get(row.id)];
+      if (!values.some(value => fold(value).includes(q))) continue;
       const label = document.createElement('label'), input = document.createElement('input');
       input.type = 'checkbox'; input.value = row.id; input.checked = manual.has(row.id);
-      label.append(input, shortCode(row.code) + ' · ' + row.title); list.append(label);
+      label.append(input, [shortCode(row.code),row.title,S.editions?.get(row.id)].filter(Boolean).join(' · ')); list.append(label);
     }
     if (!list.childElementCount) list.textContent = '未找到匹配图纸';
   }
   async function open(initial) {
     const token = ++requestNumber, {query,platform,team,listFilter,preferences} = S;
     current = S.drawing; version = S.mode; manual.clear(); matches = []; loadingError = '';
-    $('#currentPrintName').textContent = current ? shortCode(current.code) : '尚未打开';
+    $('#currentPrintName').textContent = current ? printLabel(current) : '尚未打开';
     dialog.querySelector('[value="current"]').disabled = !current;
     dialog.querySelector('[value="'+initial+'"]').checked = true;
     $('#manualPrintQuery').value = ''; showManual(); update();
@@ -60,7 +66,7 @@
     update();
   };
   $('#preparePrint').onclick = () => {
-    const rows = selection().map(r => ({id:r.id,code:shortCode(r.code),title:r.title,
+    const rows = selection().map(r => ({id:r.id,code:printLabel(r),title:r.title,
       asset:r.id === current?.id ? current.assets?.[version] : r.assets?.[version]}));
     if (!rows.length) return;
     const key = 'pid-print-' + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');

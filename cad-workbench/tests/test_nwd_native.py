@@ -50,6 +50,23 @@ def model_bytes():
 
 
 class NativeImportTests(unittest.TestCase):
+    def test_partition_light_and_material_appearance_preserve_object_ids(self):
+        from scripts.nwd_native import Hierarchy, Fragments, UnsupportedNwd
+        material = string('{}')+ints(-1,0)
+        light = ints(101,27,1,102,185)+material
+        data = align(light,8)+struct.pack('<13d',*([1]*13))
+        reader = Hierarchy(data,101)
+        reader.pointer((27,))
+        reader.finish()
+        self.assertEqual(reader.next_id,103)
+        rgba = ints(101,54)+struct.pack('<14f',*([0]*14))
+        data = ints(100,55,0x61)+rgba+ints(102,185)+material+ints(0)
+        reader = Fragments(data,100)
+        self.assertEqual(reader.pointer((55,)), (0,0,0,1))
+        self.assertEqual(reader.pos,len(data))
+        with self.assertRaises(UnsupportedNwd):
+            Fragments(data[:-4]+ints(7),100).pointer((55,))
+
     def test_nwd_to_review_and_world_coordinates_without_cli(self):
         import io
         raw=model_bytes()

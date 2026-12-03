@@ -10,22 +10,20 @@
 - 上传 DWG，生成浏览视图、设备索引和跨图关联，原件独立保存。支持逐张批量导入。
 - 图纸查看、位号搜索、专业筛选、收藏与打印；已访问图纸在页面内按版本缓存。
 - 为编辑账号分配专业权限，修改块属性并发布修订，保留修改记录。
-- 导入支持的 NWD 或 GLB，浏览模型、保存审查视图和批注。模型分块支持浏览器缓存。
+- 导入支持的 NWD、二进制 RVM 或 GLB，浏览模型、保存审查视图和批注。模型分块支持浏览器缓存。
 - 没有对应资料时不开放相关功能；系统设置中也可手动关闭。三维示意默认关闭。
 
 工艺、动力、机械、电气为内置专业，可新增仪表、土建等专业。高级 CAD 字段规则仍可放在资料盘的 `profiles.json`。因果逻辑沿用项目已有的数据导入流程，尚不支持任意格式因果表的一键识别。
 
 ## Docker 部署
 
-公开镜像 [flb10086/pid-workbench](https://hub.docker.com/r/flb10086/pid-workbench) 包含网页、后台 worker、GNU LibreDWG 0.15、中文字体及 NWD 工具。Docker 根据宿主选择原生 `linux/amd64` 或 `linux/arm64`，运行一个容器即可。Windows Docker Desktop 使用 Linux 容器模式。
-
-在仓库根目录执行：
+**从源码安装当前工作台**时，在解压或克隆的仓库根目录运行以下命令。Compose 会从当前目录的 Dockerfile 构建镜像，并用一个容器运行网页和后台 worker。源码镜像包含 GNU LibreDWG 0.15、中文字体、NWD 及 RVM 工具，首次构建需要联网下载依赖。Windows Docker Desktop 使用 Linux 容器模式。
 
 ```sh
 docker compose up -d --wait
 ```
 
-也可以在仅安装 Docker 的机器上直接运行：
+**使用已发布的 3.6.1** 时，在仓库目录运行 `docker compose -f compose.image.yaml up -d --wait`。已有实例若要沿用 `.env` 的 `PID_IMAGE`，使用同一个镜像模式配置文件。只有 Docker 的机器也可直接运行下列命令。公开标签见 [Docker Hub](https://hub.docker.com/r/flb10086/pid-workbench/tags)。
 
 ```sh
 docker run -d --name pid-workbench --init --restart unless-stopped \
@@ -33,13 +31,30 @@ docker run -d --name pid-workbench --init --restart unless-stopped \
   flb10086/pid-workbench:3.6.1
 ```
 
-打开 <http://localhost:8765>。如果浏览器提示输入安装码，Compose 部署执行 `docker compose exec workbench cat /vault/data/setup-token.txt`，直接运行的容器执行 `docker exec pid-workbench cat /vault/data/setup-token.txt`。创建管理员后安装码失效。
+打开 <http://localhost:8765>。如果浏览器提示输入安装码，Compose 部署执行 `docker compose exec workbench cat /vault/data/setup-token.txt`，镜像模式沿用 `-f compose.image.yaml`。直接运行的容器执行 `docker exec pid-workbench cat /vault/data/setup-token.txt`。创建管理员后安装码失效。
 
 默认监听所有 IPv4 接口的 8765 端口。浏览器可使用服务器 IP、域名或反向代理地址访问。仅需本机访问时，在仓库根目录的 `.env` 设置 `PID_BIND_IP=127.0.0.1`；修改宿主机端口可设置 `PID_PUBLISHED_PORT`。
 
 默认使用 Docker 命名卷持久化资料。要指定本地磁盘，提前创建可由 UID/GID 1000 写入的目录，在 `.env` 加入 `PID_VAULT_DIR=/srv/drawing-workbench/vault`。SQLite 工作库请放本地磁盘。已有 Linux x64 ODA 完整运行目录时，可设置 `PID_ENGINE_DIR=/opt/ODAFileConverter` 优先使用该引擎。复杂图纸会逐张校验，失败详情见导入任务。内置 LibreDWG 的对应源代码及许可在镜像的 `/usr/share/doc/libredwg/`。
 
-Linux 如需创建新 Docker 实例，安装 Docker Compose 和 Python 3 后运行 `sh scripts/install-linux.sh`，可用 `--dry-run` 预览配置。源码构建命令为 `docker build -t pid-workbench:local .`，在 Compose 的 `.env` 设置 `PID_IMAGE=pid-workbench:local` 即可使用本地镜像。
+Linux 安装 Docker Compose 和 Python 3 后，可以把新实例建在独立目录。以下三条命令分别使用当前源码、已发布镜像和本机已载入的镜像，选其中一条。离线安装先运行 `docker load -i 已有镜像.tar`，将示例中的 `pid-workbench:offline` 换成载入输出的实际标签。
+
+```sh
+sh scripts/install-linux.sh --directory /srv/drawing-workbench
+sh scripts/install-linux.sh --directory /srv/drawing-workbench --image flb10086/pid-workbench:3.6.1
+sh scripts/install-linux.sh --directory /srv/drawing-workbench --local-image pid-workbench:offline
+```
+
+`--directory` 接受新目录或空目录，`--port` 指定宿主端口，`--origin` 指定浏览器使用的对外访问地址。加 `--dry-run` 可在写文件或调用 Docker 前查看配置和待执行命令。本地镜像模式先检查标签，随后直接使用本机镜像。
+
+首次安装在资料盘初始化或容器启动时中断，可用相同目录继续。恢复会沿用已准备的镜像、资料盘及引擎；已完成的资料盘属主设置也会跳过。如果端口冲突，可以先释放端口，或在恢复时同时指定新端口和对应的访问地址。若使用反向代理，`--origin` 使用其公开地址。
+
+```sh
+sh scripts/install-linux.sh --directory /srv/drawing-workbench --resume --dry-run
+sh scripts/install-linux.sh --directory /srv/drawing-workbench --resume --port 8870 --origin http://server:8870
+```
+
+若 `--resume` 提示 `.env` 与安装记录不一致，请先核对并恢复原配置，再用参数更改端口或访问地址。首次镜像准备失败时，修正构建、网络或本地标签问题后重新运行首次安装命令。安装器在新实例的 `.env` 中记录 Compose 项目名称。已完成安装的实例使用下文的更新、备份步骤。
 
 ## Linux / Windows 原生部署
 
@@ -49,7 +64,9 @@ Linux 如需创建新 Docker 实例，安装 Docker Compose 和 Python 3 后运�
 .\启动工作台-Windows.cmd
 ```
 
-首次启动会检查 Python 3.12 / 3.13 和 venv。缺少适用的 Python 时，启动器通过 [Astral uv](https://docs.astral.sh/uv/) 下载项目专用的 Python 3.13，在 `cad-workbench/.runtime/` 创建依赖环境。Linux 需要 curl 或 wget，Windows 使用系统 PowerShell。Windows ARM64 使用系统的 x64 兼容层和 x64 Python 运行现有依赖，需要支持 x64 应用的 Windows 11。首次运行需要联网；再次启动复用环境。缺少系统中文字体时会尝试下载并校验 Noto Sans CJK SC，也可用 `PID_CAD_FONT` 指向已有字体。
+首次启动会检查 Python 3.12 / 3.13 和 venv。缺少适用的 Python 时，启动器通过 [Astral uv](https://docs.astral.sh/uv/) 下载项目专用的 Python 3.13，在 `cad-workbench/.runtime/` 创建依赖环境。Linux 需要 curl 或 wget，Windows 使用系统 PowerShell。Windows ARM64 使用系统的 x64 兼容层和 x64 Python 运行现有依赖，需要支持 x64 应用的 Windows 11。首次运行需要联网，再次启动复用环境。缺少系统中文字体时会尝试下载并校验 Noto Sans CJK SC，也可用 `PID_CAD_FONT` 指向已有字体。
+
+原生启动器在首次缺少三维外观素材时下载并校验通用天空和钢材、甲板、漆面纹理的来源，在本机生成海面法线。完成后浏览模型可离线使用这些素材。如下载中断，用工作台虚拟环境的 Python 运行 `cad-workbench/scripts/prepare_appearance.py` 可继续准备缺少的文件。迁移离线安装包时，可从已准备好的版本一并复制 `cad-workbench/static/appearance/` 的 `coastal-day.hdr`、`deck.webp`、`steel.webp`、`enamel.webp` 和 `water.webp`。[素材来源](cad-workbench/static/appearance/SOURCES.txt)
 
 新项目默认使用 `instance/vault`。终端保持打开，在浏览器访问 <http://127.0.0.1:8765>，按 Ctrl+C 关闭。用 `PID_VAULT` 可指定已有托管资料盘。原 Windows 桌面版已初始化的图库会继续使用原来的入口与目录。默认可通过局域网 IP 或域名访问。仅需本机访问时可设置 `PID_HOST=127.0.0.1`。
 
@@ -64,6 +81,8 @@ Linux 如需创建新 Docker 实例，安装 Docker Compose 和 Python 3 后运�
 
 安装到非标准位置时，`PID_DWG_CONVERTER` 可指向 ODA 的可执行文件。无桌面 Linux 使用 ODA 时安装 xvfb 和 xauth。重启后在网页点击「重新检查」，自检会生成一张测试 DWG 并回读。没有转换器时仍可初始化、浏览已入库资料。
 
+原生服务先用内置读取器处理 NWD。对需要扩展转换器的文件，Windows 和 Linux 安装 .NET 8 SDK 后可执行 `dotnet tool install --global NwcIO.Cli --version 0.17.0`。也可用 `PID_NWD_CONVERTER` 指向已有的 `nwcio` 可执行文件。macOS 使用 `zsh scripts/install-nwd-macos.sh`。RVM 的原生安装方法见下方“首次使用”。
+
 ### Lucky / HTTPS 反向代理
 
 代理上游指向工作台的监听地址。默认接受任意访问域名、IP 和映射端口；更换外部域名或由代理终止 HTTPS 均可直接登录。
@@ -75,14 +94,16 @@ Linux 如需创建新 Docker 实例，安装 Docker Compose 和 Python 3 后运�
 1. 用安装码创建管理员，并设置普通查看用户的共享密码。
 2. 设置系统名称、项目名称和欢迎说明。
 3. 选择或新增专业；需要时配置设备位号与搜索属性名。
-4. 导入 DWG 或模型，也可以稍后再导入。DWG 每张最大 64 MB；NWD / GLB 最大 2 GB。
+4. 导入 DWG 或模型，也可以稍后再导入。DWG 每张最大 64 MB；NWD / RVM / GLB 最大 2 GB。
 5. 确认功能状态并进入工作台。管理员之后可从顶部“系统设置”继续维护。
 
 原图、账号、修订及设置都保存在资料盘。导入 NWD 的支持范围取决于文件布局，无法解析时会保留原件并显示原因，不保证所有 Navisworks 特性均可导入。
 
+从本仓库构建的容器包含 RVM 转换器。macOS 和 Linux 可在源码根目录运行 `sh scripts/install-rvm.sh` 安装固定版本，安装需要 Git、make 和支持 C++20 的编译器。Windows 可通过 `PID_RVM_CONVERTER` 指定 rvmparser 可执行文件。工作台接受 AVEVA PDMS 二进制 RVM，保存原件、源层级和按米计的三维几何。目录按源名称识别设备、仪表、阀门和管线，支持逐个导出带来源和局部原点的 GLB。参数来自模型名称，包络尺寸来自几何。标准 GLB 和 RVM 的包络使用米。对单位未声明的 NWD，导出保留源坐标数值，GLB 的节点附加信息标记为模型单位，实际长度需核实源比例。
+
 ## 更新、备份与项目精细模型
 
-从 3.5.x 双容器 Compose 升级时，使用原 Compose 项目名称、原 `.env` 和同一资料盘。待正在发布的任务完成，先备份，再停止旧 worker 和网页服务。以下命令应从旧仓库目录开始执行：
+从 3.5.x 双容器 Compose 升级到当前源码时，使用原 Compose 项目名称、原 `.env` 和同一资料盘。待正在发布的任务完成，先备份，停止旧 worker 和网页服务，再从旧仓库目录更新并构建。
 
 ```sh
 docker compose run --rm --no-deps \
@@ -90,11 +111,10 @@ docker compose run --rm --no-deps \
   workbench python backup.py backup /vault /backups/before-update
 docker compose stop
 git pull --ff-only
-docker compose pull
 docker compose up -d --remove-orphans --wait
 ```
 
-备份目标须为独立的新目录。使用引导安装的实例时，上述命令要加相同的 `--project-name` 和 `--env-file /实例目录/.env`。同一资料盘只运行一个 worker。回退时使用原版本与对应备份。
+备份目标须为独立的新目录。使用引导安装的实例时，上述命令要加相同的 `--project-name` 和 `--env-file /实例目录/.env`。选择已发布镜像升级时，在更新后的仓库通过 `-f compose.image.yaml` 选择镜像模式，在 `.env` 指定目标 `PID_IMAGE`，新版执行 `docker compose -f compose.image.yaml pull` 及 `docker compose -f compose.image.yaml up -d --remove-orphans --wait`。同一资料盘只运行一个 worker。回退时使用原版本与对应备份。
 
 ### 专用精细模型为什么可能不显示
 

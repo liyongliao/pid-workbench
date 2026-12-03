@@ -1,11 +1,12 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 import support
 
 from access_control import AccessError
-from nwd_editor import edit_entry, publish, source
+from nwd_editor import edit_entry, get, publish, source
 from vault import initialize_empty
 
 
@@ -22,6 +23,18 @@ class PublishedModelTests(unittest.TestCase):
         self.edit = dict(model='l',digest='source-v1',base=0,
                          scene=dict(camera=self.pose,environment='overview',hidden=[2],removed=[8],
                                     views=[dict(name='甲板',camera=self.pose,environment='deck',hidden=[4])]))
+
+    def test_directory_uses_platform_title_and_validates_the_selected_model_version(self):
+        root = self.store.root / 'models' / 'imported' / 'editor'
+        root.mkdir(parents=True)
+        filename = 'Project-WHPG-Model.RVM'
+        (root / 'index.json').write_text(json.dumps(dict(name=filename, sourceFile=filename, tree='tree-v1', digest='v1')))
+        req = SimpleNamespace(path='/api/nwd/models', send=lambda value, code=200: (code, value))
+        status, models = get(req, self.store, req.path)
+        model = next(row for row in models if row['id'] == 'imported')
+        self.assertEqual((status, model['name'], model['platform'], model['tree']), (200, 'G 平台', 'WHPG', 'tree-v1'))
+        req.path = '/api/nwd/assets?model=imported&v=obsolete'
+        self.assertEqual(get(req, self.store, '/api/nwd/assets')[0], 409)
 
     def test_revision_is_immutable_when_two_editors_publish(self):
         self.assertEqual(publish(self.store,self.edit,self.admin)['revision'],1)

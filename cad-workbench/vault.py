@@ -1,5 +1,6 @@
 """Durable job queue, immutable originals and transactional publication pointers."""
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -10,8 +11,10 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 TEAMS = ("工艺", "动力", "机械", "电气")
@@ -32,6 +35,14 @@ def clone(src, dst):
         raise FileExistsError(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
+        # APFS can clone the entire directory tree in one call. cp -cR issues
+        # a separate clone for each file. Other volumes retain the cp fallback.
+        import ctypes
+        clonefile=getattr(ctypes.CDLL(None),"clonefile",None)
+        if clonefile is not None:
+            clonefile.argtypes=(ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint32)
+            clone_acl=0x0004
+            if clonefile(os.fsencode(src),os.fsencode(dst),clone_acl)==0:return
         args = ["cp", "-cRp", str(src), str(dst)]
     elif sys.platform.startswith("linux"):
         args = ["cp", "-a", "--reflink=auto", str(src), str(dst)]
@@ -43,21 +54,23 @@ def clone(src, dst):
         shutil.copytree(src, dst)
 
 
-def original(base, record):
+def original(base, record, *, vault_root=None):
     if record.get("archived"):
         digest = record["sha256"]
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("原件摘要无效")
-        return Path(os.environ["PID_VAULT"]) / "originals" / digest[:2] / (digest + ".dwg")
-    root = base.parent.resolve()
+        root = Path(vault_root) if vault_root is not None else Path(os.environ["PID_VAULT"])
+        return root / "originals" / digest[:2] / (digest + ".dwg")
+    root = Path(os.environ.get('PID_IMPORT_SOURCE_ROOT',base.parent)).resolve()
     path = (root / record["source"]).resolve()
     if not path.is_relative_to(root):
         raise ValueError("原件路径无效")
     return path
 
 
-def archive(root, source, digest):
-    if sha(source) != digest:
+def archive(root, source, digest, *, received=False):
+    """Archive a source, optionally consuming a private upload already hashed during reception."""
+    if not received and sha(source) != digest:
         raise ValueError("原件校验失败：" + source.name)
     target = root / "originals" / digest[:2] / (digest + ".dwg")
     if target.exists():
@@ -65,6 +78,14 @@ def archive(root, source, digest):
             raise ValueError("资料盘原件校验失败")
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
+    if received:
+        if sha(source)!=digest:raise ValueError("传输暂存原件校验失败")
+        source.chmod(0o444)
+        try:
+            os.replace(source,target)
+            return target
+        except OSError as error:
+            if error.errno!=errno.EXDEV:raise
     temp = target.with_suffix("." + uuid.uuid4().hex)
     try:
         shutil.copyfile(source, temp)
@@ -77,12 +98,19 @@ def archive(root, source, digest):
     return target
 
 
+@lru_cache(maxsize=2)
+def published_files(path, stamp):
+    manifest=json.loads(path.read_bytes())
+    return frozenset((r.get('team','工艺'),r['sha256']) for r in manifest if r.get('sha256'))
+
+
 class Vault:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.db = self.root / "workbench.sqlite3"
         self.local = threading.local()
+        self.wait_for_writer = False
         with contextlib.closing(self.connect()) as db, db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -92,7 +120,12 @@ class Vault:
                 CREATE TABLE IF NOT EXISTS drawings(id TEXT PRIMARY KEY, team TEXT NOT NULL, code TEXT NOT NULL, revision INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT NOT NULL, parent TEXT NOT NULL,
                     status TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, created TEXT NOT NULL, message TEXT NOT NULL);
-                CREATE UNIQUE INDEX IF NOT EXISTS one_active_job ON jobs((1)) WHERE status IN ('queued','processing');
+                DROP INDEX IF EXISTS one_active_job;
+                CREATE INDEX IF NOT EXISTS job_queue ON jobs(kind,status);
+                CREATE INDEX IF NOT EXISTS job_history_kind ON jobs(kind);
+                CREATE INDEX IF NOT EXISTS upload_requests ON jobs(actor,json_extract(payload,'$.batchId'),json_extract(payload,'$.requestId')) WHERE kind='upload';
+                CREATE INDEX IF NOT EXISTS upload_batches ON jobs(json_extract(payload,'$.batchId')) WHERE kind='upload';
+                CREATE INDEX IF NOT EXISTS upload_content ON jobs(json_extract(payload,'$.team'),json_extract(payload,'$.sha256')) WHERE kind='upload';
                 CREATE TABLE IF NOT EXISTS releases(id TEXT PRIMARY KEY, parent TEXT NOT NULL, actor TEXT NOT NULL,
                     created TEXT NOT NULL, kind TEXT NOT NULL, drawings TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS accounts(login TEXT PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL,
@@ -130,7 +163,14 @@ class Vault:
             yield self.local.db
             return
         with contextlib.closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            while True:
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as error:
+                    code=getattr(error,'sqlite_errorcode',0)&255
+                    if not self.wait_for_writer or code not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):raise
+                    time.sleep(.05)
             self.local.db = db
             try:
                 yield db
@@ -147,15 +187,23 @@ class Vault:
             raise ValueError("资料盘尚未初始化或修订号无效")
         return self.root / "revisions" / generation / "library"
 
-    def index(self, db, base):
+    def index(self, db, base, changed=None, added=None):
         def read(name, default):
             path = base / "data" / name
             return json.loads(path.read_text()) if path.exists() else default
-        validators={}
-        for item in read("manifest.json",[]):
-            for name in ("drawing.json","chinese.svg","original.svg"):
-                path=base/"output"/item["id"]/name
-                validators[item["id"]+"/"+name]=sha(path)
+        manifest=read("manifest.json",[])
+        names=("drawing.json","chinese.svg","original.svg")
+        validators=read("validators.json",{}) if added is not None else {}
+        inherited=[item["id"] for item in manifest if item["id"]!=added]
+        incremental=added is not None and all(id+"/"+name in validators for id in inherited for name in names)
+        if incremental:
+            targets=[(id,"drawing.json") for id in sorted(changed or ()) if id!=added]
+            targets.extend((added,name) for name in names)
+        else:
+            validators={}
+            targets=[(item["id"],name) for item in manifest for name in names]
+        for id,name in targets:
+            validators[id+"/"+name]=sha(base/"output"/id/name)
         (base/"data/validators.json").write_text(json.dumps(validators))
         db.executemany("INSERT OR IGNORE INTO assets VALUES(?,?,?,?)",[
             (*key.split("/"),digest,base.parent.name) for key,digest in validators.items() if key.endswith(".svg")
@@ -164,7 +212,7 @@ class Vault:
         db.execute("DELETE FROM drawings")
         db.executemany("INSERT INTO drawings VALUES(?,?,?,?)", [
             (r["id"], r.get("team","工艺"), r["code"], revisions.get(r["id"],0))
-            for r in read("manifest.json", [])
+            for r in manifest
         ])
 
         self.seed_metadata(db,base)
@@ -216,7 +264,44 @@ class Vault:
             return {"total":total,"records":[json.loads(row[0]) for row in rows]}
 
     def active(self, db):
-        return db.execute("SELECT * FROM jobs WHERE status IN ('queued','processing')").fetchone()
+        return db.execute("SELECT * FROM jobs WHERE status IN ('queued','processing','ready','publishing') ORDER BY rowid LIMIT 1").fetchone()
+
+    @staticmethod
+    def job_record(row):
+        status = 'processing' if row['status'] in ('ready','publishing') else row['status']
+        return dict(json.loads(row['payload']),status=status,message=row['message'])
+
+    def receive_upload(self, job, *, skip_existing=False):
+        from drawing_uploads import replay
+        with self.transaction() as db:
+            if job.get('requestId'):
+                query="""SELECT * FROM jobs WHERE kind='upload' AND actor=? AND
+                    json_extract(payload,'$.batchId') IS ? AND json_extract(payload,'$.requestId')=?"""
+                batch=job.get('batchId') or None
+                row=db.execute(query,(job['actor'],batch,job['requestId'])).fetchone()
+                if not row and batch is None:
+                    row=db.execute(query,(job['actor'],'',job['requestId'])).fetchone()
+                if row:return replay(self.job_record(row),job)
+            row=db.execute("""SELECT status FROM jobs WHERE kind='upload' AND status IN ('queued','processing','ready','publishing')
+                AND json_extract(payload,'$.team')=? AND json_extract(payload,'$.sha256')=? LIMIT 1""",
+                (job['team'],job['sha256'])).fetchone()
+            if row:
+                if skip_existing:return {'duplicate':'processing'}
+                raise ValueError('该专业已接收相同 DWG，请查看已有任务或图纸')
+            head=db.execute('SELECT generation FROM head WHERE id=1').fetchone()[0]
+            path=self.view(head)/'data/manifest.json'
+            stat=path.stat()
+            if (job['team'],job['sha256']) in published_files(path,(stat.st_ino,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size)):
+                if skip_existing:return {'duplicate':'present'}
+                raise ValueError('该专业中已有相同的 DWG 原件')
+            payload=dict(job,drawing=job['id'],affected=[job['id']])
+            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)",(job['id'],'upload',head,'queued',job['actor'],json.dumps(payload,ensure_ascii=False),now(),'等待后台转换'))
+            return job
+
+    def batch_uploads(self, batch):
+        with contextlib.closing(self.connect()) as db:
+            rows=db.execute("""SELECT * FROM jobs WHERE kind='upload' AND json_extract(payload,'$.batchId')=? ORDER BY rowid""",(batch,))
+            return [self.job_record(r) for r in rows]
 
     def enqueue(self, kind, job, drawings):
         with self.transaction() as db:
@@ -228,17 +313,20 @@ class Vault:
                 json.dumps(payload, ensure_ascii=False), now(), "等待后台处理"))
         return job
 
-    def jobs(self):
+    def jobs(self,kind=None,limit=40):
         with contextlib.closing(self.connect()) as db, db:
-            rows = db.execute("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 40").fetchall()
-        return [(r["kind"], dict(json.loads(r["payload"]), status=r["status"], message=r["message"])) for r in rows]
+            if kind is None:
+                rows=db.execute("SELECT * FROM jobs ORDER BY rowid DESC LIMIT ?",(limit,)).fetchall()
+            else:
+                rows=db.execute("SELECT * FROM jobs WHERE kind=? ORDER BY rowid DESC LIMIT ?",(kind,limit)).fetchall()
+        return [(r["kind"], self.job_record(r)) for r in rows]
 
-    def commit(self, job, base):
+    def commit(self, job, base, changed=None):
         payload = json.loads(job["payload"])
         with self.transaction() as db:
             if db.execute("SELECT generation FROM head").fetchone()[0] != job["parent"]:
                 raise ValueError("发布所依据的图库版本已变化")
-            self.index(db, base)
+            self.index(db, base, changed, job["id"] if job["kind"]=="upload" and changed is not None else None)
             db.execute("INSERT INTO releases VALUES(?,?,?,?,?,?)", (job["id"],job["parent"],job["actor"],now(),job["kind"],json.dumps(payload["affected"])))
             if job["kind"]=="rollback":
                 for drawing in payload["affected"]:

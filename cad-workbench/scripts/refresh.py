@@ -17,7 +17,7 @@ def work(r):
  overrides=json.loads((BASE/'data/text-overrides.json').read_text(encoding='utf-8')).get(r['id'],{}) if (BASE/'data/text-overrides.json').exists() else {}
  origfonts={s.dxf.name:(s.dxf.font,s.dxf.get('bigfont','')) for s in d.styles}
  if '中文标注' not in d.styles:d.styles.new('中文标注')
- for s in d.styles:s.dxf.font=drawing_font();s.dxf.bigfont=''
+ display_fonts(d,drawing_font())
  for e in list(d.entitydb.values()):
   if e.dxftype() not in ['TEXT','MTEXT','ATTRIB','ATTDEF']:continue
   original=get_text(e);override=overrides.get(e.dxf.handle,{});zh=override.get('chinese',translate(original))

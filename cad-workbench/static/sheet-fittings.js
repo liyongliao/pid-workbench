@@ -36,12 +36,14 @@ export function sheetFittings(root,drawing,blocks){
  }
  function rod(tag,a,b,r,color=pipe,g=cyl){
   const v=vector(b).sub(vector(a)),length=v.length();
+  if(length<1e-6)return;
   place(tag,g,vector(a).addScaledVector(v,.5).toArray(),[r,length,r],color,new T.Quaternion().setFromUnitVectors(up,v.normalize()))
  }
  function box(tag,x,y,z,w,h,d,c){place(tag,cube,[x,y,z],[w,h,d],c)}
  function oval(tag,at,size,c){place(tag,ball,at,size,c)}
  function line(tag,pts,r,c=pipe){
   const points=pts.map(vector).filter((v,i,a)=>!i||!v.equals(a[i-1])),path=new T.CurvePath();
+  if(points.length<2)return;
   let start=points[0];
   for(let i=1;i<points.length-1;i++){
    const p=points[i],before=points[i-1],after=points[i+1];
@@ -99,9 +101,9 @@ export function sheetFittings(root,drawing,blocks){
   oval(tag,[x,y,z],[w,r*1.2,r*1.28],bonnet);
   rod(tag,[x,y+r,z],[x,h,z],.011,steel);
   const wheel=r+.038;
-  place(tag,torus,[x,h,z],[wheel,wheel,wheel],actuator,new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),Math.PI/2));
+  place(tag,torus,[x,h,z],[wheel,wheel,wheel],safetyRed,new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),Math.PI/2));
   for(let k=0;k<3;k++){
-   const a=k*2*Math.PI/3;rod(tag,[x,h,z],[x+wheel*Math.cos(a),h,z+wheel*Math.sin(a)],.004,actuator)
+   const a=k*2*Math.PI/3;rod(tag,[x,h,z],[x+wheel*Math.cos(a),h,z+wheel*Math.sin(a)],.004,safetyRed)
   }
  }
  function transmitter(tag,x,y,z,base){
@@ -124,15 +126,20 @@ export function sheetFittings(root,drawing,blocks){
   }
   return [x,y+.125*scale,z-.1625*scale]
  }
- function connection(tag,path,r,incoming,description,sheet){
-  line(tag,path,r);
+ function connection(tag,path,r,incoming,description,sheet,color=pipe){
+  line(tag,path,r,color);
   const tip=vector(path.at(-1)),direction=tip.clone().sub(vector(path.at(-2))).normalize();
   const arrowAt=tip.clone().addScaledVector(direction,.14);
   rod(tag,tip.toArray(),tip.clone().addScaledVector(direction,.004).toArray(),r*.84,frame);
+  const both=incoming==='both';
+  if(both){
+   const outward=arrowAt.clone().addScaledVector(direction,.25);
+   place(tag,arrow,outward.toArray(),[r+.048,.235,r+.048],0x216f77,new T.Quaternion().setFromUnitVectors(up,direction))
+  }
   if(incoming)direction.negate();
   place(tag,arrow,arrowAt.toArray(),[r+.048,.235,r+.048],0x216f77,new T.Quaternion().setFromUnitVectors(up,direction));
-  const id=handles.get(tag);
-  if(id)labels.push({id,tag:(incoming?'来自':'去往')+description,ref:sheet,anchor:tip,connection:true})
+  const id=handles.get(tag)??(handlesBySource.has(tag)?tag:null);
+  if(id)labels.push({id,tag:(both?'来自 / 去往':incoming?'来自':'去往')+description,ref:sheet,anchor:tip,connection:true})
  }
  const arrow=new T.ConeGeometry(1,1,24);
  function finish(){

@@ -39,7 +39,7 @@ function bindForm(id,save){
  };
 }
 bindForm('editorForm',async data=>{
- const state=await request('/api/admin/state');
+ const state=await request('/api/admin/edit-session');
  await post('/api/admin/accounts',{login:data.get('login'),name:data.get('name'),password:data.get('password'),teams:data.getAll('team'),enabled:data.has('enabled')},{'X-Management-Token':state.token});
  el('editorDialog').close();el('notice').textContent='账号授权已保存。';
  try{await list()}catch(error){el('notice').textContent='已保存，列表刷新失败。请刷新页面。'}
@@ -57,14 +57,15 @@ el('add').onclick=()=>edit(null);
 el('change').onclick=()=>{el('passwordForm').querySelector('.error').textContent='';el('passwordDialog').showModal()};
 el('logout').onclick=async()=>{try{await post('/api/auth/logout',{});location.replace('/login')}catch(e){el('notice').textContent=e.message}};
 try{
- session=await request('/api/auth/session');
+ const header=document.querySelector('product-header');
+ session=await header.initialData('/api/auth/session');
  if(!session.authenticated)location.replace('/login?next=/accounts.html');
  else{
   const names={viewer:'普通用户',admin:'管理员',editor:'专业编辑'};
   el('identity').textContent=session.name||names[session.role];
   el('access').textContent=session.role==='viewer'?'可浏览、查询与下载图纸。':[names[session.role],session.login,session.role==='editor'&&session.teams.join('、')].filter(Boolean).join(' · ');
   el('logout').disabled=false;
-  if(session.role==='admin'){const config=await request('/api/capabilities'),fieldset=el('editorForm').querySelector('fieldset');fieldset.replaceChildren(Object.assign(document.createElement('legend'),{textContent:'专业授权'}));for(const team of config.teams){const label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.name='team';box.value=team.name;label.append(box,document.createTextNode(team.name+(team.enabled?'':'（已停用）')));fieldset.append(label)}el('editors').hidden=false;el('passwordCard').hidden=false;await list()}
+  if(session.role==='admin'){const config=await header.initialData('/api/capabilities'),fieldset=el('editorForm').querySelector('fieldset');fieldset.replaceChildren(Object.assign(document.createElement('legend'),{textContent:'专业授权'}));for(const team of config.teams){const label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.name='team';box.value=team.name;label.append(box,document.createTextNode(team.name+(team.enabled?'':'（已停用）')));fieldset.append(label)}el('editors').hidden=false;el('passwordCard').hidden=false;await list()}
  }
 }catch(e){el('notice').textContent=e.message}
 window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 import support
-from platform_models import component,geometry,matches,nearby,index_space
+from platform_models import component,geometry,matches,nearby,index_space,lookup
 from vault import initialize_empty
 
 
@@ -18,6 +18,19 @@ class PlatformModelTests(unittest.TestCase):
         self.assertEqual(component('VALVE 3'+branch,'f2'),('阀门','VALVE 3'+branch,''))
         self.assertEqual(component('INSTRUMENT 1'+branch,'f3')[0],'仪表')
         self.assertEqual(component('BOX 8 of EQUIPMENT /WHPL-P-001/BASE','a'),('设备','WHPL-P-001','WHPL-P-001'))
+
+    def test_directory_pages_cross_from_equipment_to_components(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with closing(sqlite3.connect(root/'objects.sqlite')) as db, db:
+                db.execute('CREATE TABLE objects(id INTEGER PRIMARY KEY,kind TEXT,name TEXT)')
+                db.executemany('INSERT INTO objects VALUES(?,?,?)',
+                               [(i,'设备' if i%2 else '构件','UNIT') for i in range(120)])
+            ids=lambda offset:[o['id'] for o in lookup(root,'unit','',offset)['rows']]
+            expected=list(range(1,120,2))+list(range(0,120,2))
+            self.assertEqual(ids(50),expected[50:100])
+            self.assertEqual(ids(100),expected[100:])
+            self.assertFalse(lookup(root,'unit','',100)['more'])
 
     def test_same_tag_requires_platform_and_unique_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:

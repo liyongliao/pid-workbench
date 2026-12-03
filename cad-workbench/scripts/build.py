@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from cad_runtime import drawing_font
+from cad_glyphs import GlyphFrontend,display_text,display_fonts
 from centerlines import extract as extract_centerlines
 """DWG-derived CAD build. Never reads a source PDF and never invokes OCR."""
 from pathlib import Path
@@ -36,9 +37,9 @@ class TaggedRender(svg.SVGRenderBackend):
 class TaggedSVG(svg.SVGBackend):
  @staticmethod
  def make_backend(page,settings):return TaggedRender(page,settings)
-def render(d,folder,variant,ext):
+def render_vectors(d,ext,frontend=GlyphFrontend,handles=None):
  c=config.Configuration(background_policy=config.BackgroundPolicy.WHITE,color_policy=config.ColorPolicy.BLACK,lineweight_scaling=1.0,min_lineweight=0.12)
- bk=TaggedSVG();Frontend(RenderContext(d),bk,config=c).draw_layout(d.modelspace(),finalize=True)
+ bk=TaggedSVG();frontend(RenderContext(d),bk,config=c).draw_layout(d.modelspace(),finalize=True,filter_func=None if handles is None else lambda e:e.dxf.handle in handles)
  w,h=ext[2]-ext[0],ext[3]-ext[1]
  root=bk.get_xml_root_element(layout.Page(841,841*h/w),render_box=BoundingBox2d([(ext[0],ext[1]),(ext[2],ext[3])]))
  import xml.etree.ElementTree as ET
@@ -49,33 +50,41 @@ def render(d,folder,variant,ext):
  for el in root.iter('path'):
   cl=el.attrib.pop('class',None)
   if cl in styles:el.set('style',styles[cl])
- text=ET.tostring(root,encoding='unicode');(folder/f'{variant}.svg').write_text(text,encoding='utf-8')
- return bk.transformation_matrix,root.get('viewBox')
+ return root,bk.transformation_matrix
+def render(d,folder,variant,ext):
+ import xml.etree.ElementTree as ET
+ root,matrix=render_vectors(d,ext)
+ (folder/f'{variant}.svg').write_text(ET.tostring(root,encoding='unicode'),encoding='utf-8')
+ return matrix,root.get('viewBox')
 def title(r):
  s=Path(r['filename']).stem
  s=re.sub(r'^\S+\s*','',s);s=re.sub(r'\s*REV\s*\d+\s*$','',s,flags=re.I)
  s=re.sub(r'^(PROCESS |UTILITY )?PIPING & INSTRUMENT(?:ATION)? DIAGRAM\s*','',s,flags=re.I)
  return translate(s).strip() or r['code']
-def get_text(e):return clean(e.plain_text() if e.dxftype()=='MTEXT' else e.dxf.text)
+def get_text(e):
+ if e.dxftype()=='MTEXT':
+  with display_text(e,True):return re.sub(r'\s+',' ',e.plain_text()).strip()
+ return clean(e.dxf.text)
 def point(e):
  try:
   if e.dxftype() in ['TEXT','ATTRIB','ATTDEF']:
-   align,p1,p2=e.get_placement();return p1
+   align,p1,p2=e.get_placement();return e.ocs().to_wcs(p1)
+  if e.dxftype()=='INSERT':return e.ocs().to_wcs(e.dxf.insert)
   return e.dxf.insert
  except:return (0,0,0)
-def read_source(path):
- d=ezdxf.readfile(path)
+def read_source(path,source_document=None):
+ d=source_document if source_document is not None else ezdxf.readfile(path)
  try:return d,d.audit()
  except AttributeError as ex:
   # ezdxf audit may remove a layout object that it later dereferences. Reload the
   # untouched conversion; validate geometry separately instead of saving partial repairs.
   from types import SimpleNamespace
   return ezdxf.readfile(path),SimpleNamespace(errors=[],fixes=[],unavailable=str(ex))
-def build(r):
+def build(r,source_document=None):
  folder=BASE/'output'/r['id'];folder.mkdir(parents=True,exist_ok=True)
  previous=json.loads((folder/'drawing.json').read_text(encoding='utf-8')) if r.get('workingDxf') and (folder/'drawing.json').exists() else None
  try:
-  d,audit=read_source(BASE/r.get('workingDxf',r['dxf']))
+  d,audit=read_source(BASE/r.get('workingDxf',r['dxf']),source_document)
   texts=[];items=[];equip=[];refs=[];ledger=[]
   # Keep every text-bearing symbol and every modelspace graphical entity clickable.
   for e in d.modelspace():
@@ -115,8 +124,7 @@ def build(r):
    box=bbox.extents(d.modelspace(),fast=True);ext=[box.extmin.x,box.extmin.y,box.extmax.x,box.extmax.y]
   if r.get('fixedExtents'):ext=r['fixedExtents']
   # Font substitution is for display only. CAD copies get a dedicated Chinese text style.
-  originalfonts={s.dxf.name:(s.dxf.font,s.dxf.get('bigfont','')) for s in d.styles}
-  for s in d.styles:s.dxf.font=drawing_font();s.dxf.bigfont=''
+  originalfonts=display_fonts(d,drawing_font())
   matrix,viewbox=render(d,folder,'working-original' if r.get('workingDxf') and (folder/'original.svg').exists() else 'original',ext)
   # Translate text, including nested block definitions and attribute values. Identifiers remain intact.
   for e in list(d.entitydb.values()):

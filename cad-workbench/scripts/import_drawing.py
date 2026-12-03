@@ -1,6 +1,6 @@
 """Build and verify one uploaded DWG before publishing it in the live catalog."""
 from pathlib import Path
-import sys,json,subprocess,collections,hashlib
+import sys,collections,gc,os
 base=Path(sys.argv[1]).resolve();id=sys.argv[2];sys.path.insert(0,str(Path(__file__).resolve().parents[1]));sys.path.insert(0,str(Path(__file__).parent))
 from management import read_json,write_json
 jobpath=base/'data/upload-jobs'/f'{id}.json';job=read_json(jobpath)
@@ -21,13 +21,16 @@ r={'id':id,'filename':job['filename'],'archived':job.get('archived',False),'team
 progress('正在生成矢量图纸与设备索引')
 import build,refresh,preserve_cad
 build.BASE=base;build.ROOT=base.parent;refresh.BASE=base;refresh.ROOT=base.parent
-c=build.build(r)
+c=build.build(r,source_doc)
+del source_doc
+gc.collect()
 if c['status']!='ready':raise RuntimeError(c.get('error','图纸解析失败'))
 progress('正在应用中文术语并生成中文 DWG')
 c=refresh.work(r);c['title']=job['title'];c['search']+=' '+job['title']
 from pypinyin import lazy_pinyin
 c['search']+=' '+''.join(lazy_pinyin(job['title']))
 folder=base/'output'/id;d=read_json(folder/'drawing.json');d['title']=job['title'];write_json(folder/'drawing.json',d)
+del d
 preserve_cad.apply(dxf,folder/'中文图纸.dxf')
 convert(folder,folder,'DWG','*.dxf')
 progress('正在回读 DWG 并校验图元、位号与文字')
@@ -37,9 +40,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tests'))
 import verify_cad
 verify_cad.BASE=base;check=verify_cad.work(r)
 if check['errors']:raise RuntimeError('CAD 完整性校验失败：'+'；'.join(check['errors']))
-if hashlib.sha256(source.read_bytes()).hexdigest()!=r['sha256']:raise ValueError('DWG 原件校验失败')
-import os
-if os.environ.get('PID_VAULT'):
+if os.environ.get('PID_VAULT') and not r['archived']:
  from vault import archive
  archive(Path(os.environ['PID_VAULT']),source,r['sha256'])
  r['archived']=True

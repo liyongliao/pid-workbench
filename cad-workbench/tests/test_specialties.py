@@ -12,6 +12,31 @@ from workspace import initialize
 import references
 
 class SpecialtyTests(unittest.TestCase):
+    def test_search_prefers_the_printed_stage_when_a_short_code_is_shared(self):
+        base=dict(title='入口过滤器',platform='PRP',team='工艺',entityCount=1,equipment=[],search='DD-DWG-PRP-PR-2501')
+        md=dict(base,id='m',code='MD(DD)-DWG-PRP-PR-2501',source='source/MD(DD)-DWG-PRP-PR-2501 REV10.dwg')
+        dd=dict(base,id='d',code='PRP-PR-2501',source=r'旧版MD(DD)-DWG-PRP-PR-1010\DD-DWG-PRP-PR-2501 REV10.dwg')
+        search=SearchIndex([md,dd])
+        for term,expected in [('DD-DWG-PRP-PR-2501','d'),('MD(DD)-DWG-PRP-PR-2501','m')]:
+            rows=search.search(term,'PRP','')['drawings']
+            self.assertEqual(rows[0]['id'],expected)
+            self.assertGreater(rows[0]['score'],rows[1]['score'])
+        rows=search.search('PRP-PR-2501','PRP','')['drawings']
+        self.assertEqual(rows[0]['score'],rows[1]['score'])
+
+    def test_equipment_pages_include_every_result_after_the_search_preview(self):
+        tags=[dict(handle=str(i),tag=f'V-{i:03}',name='隔离阀') for i in range(131)]
+        a=dict(id='a',code='A-10',title='阀组',platform='A',team='仪表',entityCount=131,equipment=tags)
+        b=dict(a,id='b',team='机械',platform='B',equipment=tags[:2])
+        index=SearchIndex([a,b])
+        result=index.search('隔离阀','A','')
+        self.assertEqual((len(result['equipment']),result['equipmentTotal']),(100,131))
+        full=index.equipment_page('隔离阀','A','',0,75)['equipment']+index.equipment_page('隔离阀','A','',75,75)['equipment']
+        self.assertEqual(result['equipment'],full[:100])
+        self.assertEqual([row['handle'] for row in full],[row['handle'] for row in tags])
+        self.assertEqual(index.equipment_page('','','机械',0,75)['total'],2)
+        self.assertEqual(index.inventory('','')[1],[dict(platform='A',drawings=1,equipment=131),dict(platform='B',drawings=1,equipment=2)])
+
     def test_duplicate_codes_and_tags_require_choice(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=initialize(Path(tmp)/"library")

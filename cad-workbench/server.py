@@ -2,15 +2,23 @@ from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 import gzip,hashlib,json,urllib.parse,mimetypes,re,os,threading
 from rapidfuzz import fuzz
-from management import Manager
+from management import Manager,LibraryChanged,read_json
 from workspace import CODE_ROOT,VERSION,data_root,initialize,instance_id
 from access_control import AccessControl,AccessError,local_client,cookie_header
+from http_codings import compression_weights
 BASE=initialize(data_root());ROOT=BASE.parent
 access=AccessControl(BASE)
 manager=Manager(BASE,recovery=not bool(os.environ.get('PID_VAULT')))
-logic=json.loads((BASE/'data/logic.json').read_text(encoding='utf-8')) if (BASE/'data/logic.json').exists() else {}
+from site_config import logic_document
 def norm(s):return re.sub(r'[^A-Z0-9\u4e00-\u9fff]','',s.upper())
 def shorttag(s):return re.sub(r'^(CEPD?|WHP[A-Z]|WP[A-Z]|PRP)-','',s.upper())
+CATALOG_ROUTES={'/api/catalog','/api/search','/api/related','/api/equipment','/api/prp-review','/api/prp-valves','/api/prp-fittings','/api/prp-specs'}
+DRAWING_ROUTE=re.compile(r'/api/drawing/([^/]+)(/pipe-links)?')
+
+def drawing_directory(catalog):
+ fields=('id','code','title','platform','team','source','entityCount','revision','status')
+ return [{k:r[k] for k in fields if k in r} for r in catalog]
+
 class Handler(BaseHTTPRequestHandler):
  protocol_version='HTTP/1.1'
  def setup(self):
@@ -20,8 +28,19 @@ class Handler(BaseHTTPRequestHandler):
   if getattr(self,'defer_send',False):
    self.pending_response=(data,code,ctype,filename,headers);return
   if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode()
-  if headers and 'ETag' in headers and 'Content-Encoding' not in headers and len(data)>1024 and re.search(r'(?:^|,)\s*gzip\s*(?:,|$)',self.headers.get('Accept-Encoding',''),re.I):
-   data=gzip.compress(data,compresslevel=3,mtime=0);headers['Content-Encoding']='gzip'
+  headers=dict(headers or {})
+  mime=ctype.partition(';')[0].strip().lower()
+  compressible=mime.startswith('text/') or mime in ('application/json','application/javascript','image/svg+xml','application/octet-stream')
+  if (self.command=='GET' and code==200 and compressible and 'Content-Encoding' not in headers
+      and ('ETag' in headers or self.path.partition('?')[0] in CATALOG_ROUTES)):
+   vary=headers.get('Vary','')
+   if not {'*','accept-encoding'}.intersection(v.strip().lower() for v in vary.split(',')):
+    headers['Vary']=', '.join(filter(None,(vary,'Accept-Encoding')))
+   gzip_q,identity_q=compression_weights(','.join(self.headers.get_all('Accept-Encoding',[])))
+   if gzip_q>0 and (identity_q==0 or (gzip_q>=identity_q and len(data)>1024)):
+    data=gzip.compress(data,compresslevel=3,mtime=0);headers['Content-Encoding']='gzip'
+   elif identity_q==0:
+    code,data,filename,headers=406,b'',None,{'Vary':headers['Vary']}
   self.send_response(code);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control',(headers or {}).get('Cache-Control','no-store'));self.send_header('X-Frame-Options','SAMEORIGIN' if self.path.split('?')[0]=='/nwd.html' else 'DENY');self.send_header('Referrer-Policy','same-origin');self.send_header('X-Content-Type-Options','nosniff')
   if self.command=='POST' and code>=400:
    self.close_connection=True;self.send_header('Connection','close')
@@ -45,7 +64,27 @@ class Handler(BaseHTTPRequestHandler):
    if not self.authorize():return
    self.defer_send=True;self.pending_response=None
    try:
-    with manager.lock:self.get()
+    path=urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+    if path in CATALOG_ROUTES:
+     library=getattr(self,'request_library',manager)
+     query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+     while True:
+      try:
+       self.catalog_query(library.catalog_view(),path,query,library.warm_catalog)
+       break
+      except LibraryChanged:
+       continue
+    elif match:=DRAWING_ROUTE.fullmatch(path):
+     if self.feature_access():
+      library=getattr(self,'request_library',None)
+      if library:self.drawing_request(library.catalog_view(),match)
+      else:
+       with manager.lock:
+        manager.refresh_legend()
+        self.drawing_request(manager,match)
+    elif path=='/api/health':self.get()
+    else:
+     with manager.lock:self.get()
    finally:self.defer_send=False
    if self.pending_response:self.send(*self.pending_response)
   except (BrokenPipeError,ConnectionResetError):pass
@@ -89,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
     if getattr(manager,'vault',None):
      from production import mutation
      mutation(self,u.path,meta)
-    self.send(manager.upload(self.rfile,length,meta),202);return
+    receipt=manager.upload(self.rfile,length,meta)
+    self.send(receipt,200 if receipt.get('duplicate') else 202);return
    if length<2 or length>1024*1024:raise ValueError('请求内容大小无效')
    data=json.loads(self.rfile.read(length))
    if not isinstance(data,dict):raise ValueError('请求必须为对象')
@@ -128,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
  def authorize(self,admin=False):
   p=urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
   self.session=access.session(self.headers.get('Cookie'))
-  if not admin and p in ('/setup', '/setup.html', '/setup.js', '/converter-help.js', '/setup.css', '/workspace-ui.css', '/product-header.js', '/api/site', '/login','/login.css','/login.js','/login-art.webp','/api/auth/session','/api/health'):return True
+  if not admin and p in ('/setup', '/setup.html', '/setup.js', '/drawing-import.js', '/converter-help.js', '/setup.css', '/workspace-ui.css', '/product-header.js', '/api/site', '/login','/login.css','/login.js','/login-art.webp','/api/auth/session','/api/health'):return True
   if not self.session:
    if self.command=='GET' and p in ('/','/index.html','/nwd.html','/twin.html','/accounts.html','/settings.html'):
     self.send(b'',302,headers={'Location':'/login?next='+urllib.parse.quote(self.path,safe='')})
@@ -173,16 +213,150 @@ class Handler(BaseHTTPRequestHandler):
  def feature_access(self):
   path=urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
   if path not in ('/nwd.html','/twin.html','/api/logic') and not path.startswith(('/api/nwd/','/api/models/','/api/platforms/','/api/drawing/','/output/','/download/')):return True
-  from site_config import read,capabilities
-  settings=read(access.path.parent.parent)
-  feature='models' if path in ('/nwd.html','/twin.html') or path.startswith('/api/nwd/') and path!='/api/nwd/models' else 'logic' if path=='/api/logic' else None
-  if path.startswith(('/api/models/','/api/platforms/')) and settings['features']['models']=='off':feature='models'
-  if path.startswith(('/api/drawing/','/output/','/download/')) and settings['features']['drawings']=='off':feature='drawings'
-  if feature and not capabilities(manager)['enabled'][feature]:
+  from site_config import read,has_logic
+  root=access.path.parent.parent
+  modes=read(root)['features']
+  if path.startswith(('/api/drawing/','/output/','/download/')):
+   feature='drawings';available=True
+  elif path=='/api/logic':
+   feature='logic';available=has_logic(manager.base)
+  else:
+   feature='models'
+   if path=='/api/nwd/models':return True
+   # Existing block and component catalogues can also serve diagram-only installations.
+   needs_editor=path in ('/nwd.html','/twin.html') or path.startswith('/api/nwd/')
+   available=not needs_editor or any((root/'models').glob('*/editor/index.json'))
+  if modes[feature]=='off' or not available:
    if path.endswith('.html'):self.send(b'',302,headers={'Location':'/?notice='+feature+'-unavailable'})
    else:self.send({'error':'相关资料尚未配置，或管理员已关闭此功能','featureUnavailable':True},404)
    return False
   return True
+ def drawing_request(self,library,match):
+  if not match[2]:return self.drawing_query(library,match[1])
+  if match[1] not in library.manifest:self.send({'error':'未找到图纸'},404);return
+  from prp_pipe_links import source_key,read
+  key=source_key(library,match[1])
+  self.cached(('prp-pipe-links-v3',key),lambda:read(key),'application/json; charset=utf-8')
+ def drawing_query(self,library,id):
+  if id not in library.manifest:self.send({'error':'未找到图纸'},404);return
+  path=library.base/'output'/id/'drawing.json'
+  digest=library.drawing_digest(id)
+  vault=library.asset_root
+  centerlines=Path(vault)/'cache/cad-centerlines-v1'/(digest+'.json') if vault and digest else None
+  has_centerlines=bool(centerlines and centerlines.is_file())
+  sheet_model=None
+  if getattr(library,'vault',None):
+   from sheet_ai import published
+   sheet_model=published(library.vault,id,digest)
+  from sheet_objects import load_index, VERSION as object_version
+  def drawing():
+   data=json.loads(path.read_bytes())
+   data['objectIndex']=load_index(data,library.base,library.manifest[id],vault,digest,library.legend_project if data.get('platform')=='PRP' else None)
+   data['equipment']=library.search_index.equipment_for(data)
+   if has_centerlines and 'centerlines' not in data:data['centerlines']=json.loads(centerlines.read_bytes())
+   data['sheetModel']=sheet_model;data['assemblyDigest']=library.assembly_digests.get(id);data['drawingDigest']=digest
+   data['references']=library.catmap[id]['references'];data['team']=library.catmap[id]['team'];data['revision']=library.catmap[id]['revision'];data['assets']={mode:library.validators.get(id+'/'+mode+'.svg') for mode in ('original','chinese')};return data
+  self.cached((id,object_version,library.legend_key,library.assembly_digests.get(id),sheet_model and sheet_model["id"],has_centerlines,digest,library.ref_versions[id],library.catmap[id]['revision'],library.validators.get(id+'/chinese.svg'),library.validators.get(id+'/original.svg')),drawing,'application/json; charset=utf-8');return
+ def catalog_query(self,library,p,q,warm):
+  if p=='/api/prp-specs':
+   from site_config import read
+   from project_legends import current_specifications,asset_signature
+   if read(access.path.parent.parent)['features']['drawings']=='off':self.send({});return
+   catalog=library.asset_root/'legends/catalog.json'
+   try:stamp=asset_signature(catalog.stat())
+   except FileNotFoundError:stamp=None
+   sheets=[s for s in library.catalog if s['platform']=='PRP']
+   revisions=tuple((s['id'],s['code'],library.drawing_digest(s['id'])) for s in sheets)
+   self.cached((p,'exact-inch-sizes-v1',revisions,stamp),lambda:current_specifications(sheets,library.search_index.printed,catalog),'application/json; charset=utf-8')
+   return
+  if p in ('/api/prp-review','/api/prp-valves','/api/prp-fittings'):
+   from site_config import read
+   from sheet_objects import VERSION
+   if read(access.path.parent.parent)['features']['drawings']=='off':
+    self.send(dict(total=0,drawings=[]));return
+   def groups_for_atlas():
+    if p!='/api/prp-fittings':warm(library)
+    if p=='/api/prp-fittings':locations=library.fitting_locations
+    elif p=='/api/prp-review':locations=library.review_annotations
+    else:locations=library.valve_locations
+    groups=[]
+    for sheet in library.catalog:
+     if sheet['platform']!='PRP':continue
+     rows=locations(sheet['id'])
+     if rows:
+      group=dict(id=sheet['id'],code=sheet['code'],title=sheet['title'],rows=rows)
+      if p=='/api/prp-review':
+       group.update(drawingDigest=library.drawing_digest(sheet['id']),revision=sheet.get('revision',0))
+      groups.append(group)
+    return dict(total=sum(len(g['rows']) for g in groups),drawings=groups)
+   schema={'/api/prp-review':'prp-review-with-drawing-revisions','/api/prp-valves':'prp-valves-with-tag-fields'}.get(p,p)
+   self.cached((schema,library.library_version,VERSION,library.legend_key),groups_for_atlas,'application/json; charset=utf-8')
+   return
+  if p=='/api/catalog':
+   from site_config import read
+   if read(access.path.parent.parent)['features']['drawings']=='off':self.send([]);return
+   if q.get('view')==['directory']:
+    self.cached(('directory',library.library_version),lambda:drawing_directory(library.catalog),'application/json; charset=utf-8')
+    return
+   from sheet_objects import VERSION as object_version
+   def rows():
+    warm(library)
+    return [dict({k:v for k,v in r.items() if k!='search'},equipment=library.search_index.equipment_for(r)) for r in library.catalog]
+   self.cached(('catalog',library.library_version,object_version,library.legend_key),rows,'application/json; charset=utf-8');return
+  if p=='/api/equipment':
+   from site_config import read
+   modes=read(access.path.parent.parent)['features']
+   coverage=q.get('view')==['coverage']
+   if modes['drawings']=='off' or (not coverage and modes['equipment']=='off'):
+    self.send([] if coverage else dict(equipment=[],total=0));return
+   platform=q.get('platform',[''])[0]
+   if coverage or platform in ('','PRP'):warm(library)
+   if coverage:self.send(library.search_index.inventory('','')[1]);return
+   try:
+    offset=max(0,int(q.get('offset',['0'])[0]))
+    limit=min(300,max(1,int(q.get('limit',['75'])[0])))
+   except ValueError:self.send({'error':'设备页码无效'},400);return
+   self.send(library.search_index.equipment_page(q.get('q',[''])[0][:256],platform,q.get('team',[''])[0],offset,limit))
+   return
+  if p=='/api/search':
+   from site_config import read
+   modes=read(access.path.parent.parent)['features']
+   if modes['drawings']=='off':self.send({'drawings':[],'equipment':[],'total':0,'equipmentTotal':0});return
+   term=q.get('q',[''])[0][:256];platform=q.get('platform',[''])[0]
+   if q.get('kind')==['valveMatch']:
+    from valve_query import parse_query
+    drawing=q.get('drawing',[None])[0]
+    query=parse_query(term)
+    results=(library.search_index.valve_query(query,platform,q.get('team',[''])[0],drawing) if query else
+             dict(drawings=[],total=0,equipment=[],equipmentTotal=0,valveQuery=False))
+    if drawing in library.catmap:
+     results=dict(results,drawingDigest=library.drawing_digest(drawing),revision=library.catmap[drawing].get('revision',0))
+   elif q.get('kind')==['printedMark']:
+    results=library.search_index.printed_mark(term,platform,q.get('team',[''])[0])
+   elif q.get('kind')==['cadBlock']:
+    try:
+     offset=max(0,int(q.get('offset',['0'])[0]))
+     limit=min(200,max(1,int(q.get('limit',['80'])[0])))
+    except ValueError:self.send({'error':'块实例页码无效'},400);return
+    results=library.search_index.search(term,platform,q.get('team',[''])[0],blocks_only=True,
+        drawing=q.get('drawing',[None])[0],offset=offset,limit=limit)
+   else:
+    prepare=(lambda:warm(library)) if term and platform in ('','PRP') else None
+    results=library.search_index.search(term,platform,q.get('team',[''])[0],prepare_marks=prepare)
+   if modes['equipment']=='off':results=dict(results,equipment=[],equipmentTotal=0)
+   self.send(results);return
+  if p=='/api/related':
+   tag=q.get('tag',[''])[0];platform=q.get('platform',[''])[0];target=norm(shorttag(tag));matches=[];team=q.get('team',['工艺'])[0]
+   if platform=='PRP':warm(library)
+   for r in library.catalog:
+    if r['platform']!=platform or r.get('team','工艺')!=team:continue
+    for e in library.search_index.equipment_for(r):
+     if norm(shorttag(e['tag']))==target:matches.append(dict(e,drawingId=r['id'],drawingTitle=r['title'],code=r['code']))
+   from site_config import read
+   logic=logic_document(library.base) if read(access.path.parent.parent)['features']['logic']=='auto' else {}
+   causes=[c for c in logic.get('causes',[]) if team=='工艺' and c['platform']==platform and (norm(shorttag(c['tag']))==target or any(norm(shorttag(t))==target for t in re.findall(r'(?:[A-Z]+-)?[A-Z]{1,6}-?\d+[A-Z]?',c['original'])))]
+   effects=[e for e in logic.get('effects',[]) if norm(shorttag(e['tag']))==target] if platform=='CEPD' and team=='工艺' else []
+   self.send({'drawings':matches,'causes':causes,'effects':effects});return
  def get(self):
   if not self.feature_access():return
   catalog=manager.catalog;manifest=manager.manifest;catmap=manager.catmap
@@ -198,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/api/admin/settings':
    if self.session['role']!='admin':self.send({'error':'仅管理员可查看系统设置'},403);return
    from site_config import read,capabilities
-   self.send(dict(settings=read(access.path.parent.parent),capabilities=capabilities(manager)));return
+   self.send(dict(settings=read(access.path.parent.parent),capabilities=capabilities(manager),token=manager.token,instance=instance_id(access.path.parent.parent)));return
   if p in ('/setup','/setup.html','/settings.html'):
    self.send((CODE_ROOT/'static/setup.html').read_bytes(),ctype='text/html; charset=utf-8');return
   from site_assets import asset
@@ -215,13 +389,45 @@ class Handler(BaseHTTPRequestHandler):
   if p=='/api/admin/system':
    from diagnostics import snapshot
    self.send(snapshot(manager));return
-  if p=='/api/library-version':self.send({'version':manager.library_version});return
+  if p.startswith('/project-legends/'):
+   from project_legends import serve
+   return serve(self,access.path.parent.parent/'legends',p.removeprefix('/project-legends/'))
+  if p=='/release-notes.txt':
+   file=CODE_ROOT/'CHANGELOG.md'
+   if not file.is_file():file=CODE_ROOT.parent/'CHANGELOG.md'
+   if not file.is_file():self.send({'error':'更新说明未安装'},404);return
+   stat=file.stat();self.cached((p,stat.st_mtime_ns,stat.st_size),file.read_bytes,'text/plain; charset=utf-8');return
+  if p=='/api/library-version':
+   from site_config import capabilities
+   caps=capabilities(manager)
+   result=dict(version=manager.library_version,capabilities=caps)
+   if q.get('directory')==['1']:
+    result['instance']=instance_id(access.path.parent.parent)
+    result['directory']=drawing_directory(catalog) if caps['enabled']['drawings'] else []
+   self.send(result);return
   if p=='/api/admin/change-log':
    from change_log import entries
    try:offset=max(0,int(q.get('offset',['0'])[0]))
    except ValueError:offset=0
    query=q.get('q',[''])[0]
    self.send(manager.vault.history(query,offset) if getattr(manager,'vault',None) else entries(manager,query,offset));return
+  if p=='/api/admin/uploads':
+   from drawing_uploads import validate_keys
+   batch=q.get('batchId',[''])[0]
+   try:
+    if not validate_keys({'batchId':batch}):raise ValueError('需要上传批次编号')
+   except ValueError as e:self.send({'error':str(e)},400);return
+   if getattr(manager,'vault',None):
+    jobs=manager.vault.batch_uploads(batch)
+   else:
+    jobs=manager.upload_jobs.rows(ascending=True,batchId=batch)
+   self.send({'jobs':jobs});return
+  if p=='/api/admin/job':
+   uid=q.get('id',[''])[0]
+   if not re.fullmatch(r'u[0-9a-f]{12}',uid):self.send({'error':'找不到任务'},404);return
+   job=read_json(manager.base/'data/upload-jobs'/(uid+'.json'))
+   self.send(job if job else {'error':'找不到任务'},200 if job else 404);return
+  if p=='/api/admin/edit-session':self.send({'token':manager.token});return
   if p=='/api/admin/state':self.send(manager.state());return
   if p=='/api/admin/attributes':
    from attribute_editor import block_info
@@ -238,51 +444,20 @@ class Handler(BaseHTTPRequestHandler):
    report=(BASE/'reports'/name).read_bytes().replace(b'http://127.0.0.1:8765',origin.encode())
    self.send(report,ctype=('text/html; charset=utf-8' if name.endswith('.html') else 'text/plain; charset=utf-8'),filename=name if q.get('download') else None);return
   if p=='/api/health':self.send({'name':'cad-workbench','drawings':len(catalog),'version':VERSION,'instance':instance_id(BASE)});return
-  if p=='/api/catalog':
-   from site_config import read
-   if read(access.path.parent.parent)['features']['drawings']=='off':self.send([]);return
-   self.cached(('catalog',manager.library_version),lambda:[{k:v for k,v in r.items() if k!='search'} for r in catalog],'application/json; charset=utf-8');return
-  if p=='/api/search':
-   from site_config import read
-   modes=read(access.path.parent.parent)['features']
-   if modes['drawings']=='off':self.send({'drawings':[],'equipment':[],'total':0,'equipmentTotal':0});return
-   results=manager.search_index.search(q.get('q',[''])[0][:256],q.get('platform',[''])[0],q.get('team',[''])[0])
-   if modes['equipment']=='off':results.update(equipment=[],equipmentTotal=0)
-   self.send(results);return
-  if p.startswith('/api/drawing/'):
-   id=p.split('/')[-1]
-   if id not in manifest:self.send({'error':'未找到图纸'},404);return
-   path=BASE/'output'/id/'drawing.json';st=path.stat()
-   digest=manager.validators.get(id+'/drawing.json')
-   vault=os.environ.get('PID_VAULT')
-   centerlines=Path(vault)/'cache/cad-centerlines-v1'/(digest+'.json') if vault and digest else None
-   has_centerlines=bool(centerlines and centerlines.is_file())
-   sheet_model=None
-   if getattr(manager,'vault',None):
-    from sheet_ai import published
-    sheet_model=published(manager.vault,id,digest)
-   def drawing():
-    data=json.loads(path.read_bytes())
-    if has_centerlines and 'centerlines' not in data:data['centerlines']=json.loads(centerlines.read_bytes())
-    data['sheetModel']=sheet_model;data['drawingDigest']=digest
-    data['references']=catmap[id]['references'];data['team']=catmap[id]['team'];data['revision']=catmap[id]['revision'];data['assets']={mode:manager.validators.get(id+'/'+mode+'.svg') for mode in ('original','chinese')};return data
-   self.cached((id,sheet_model and sheet_model["id"],has_centerlines,manager.validators.get(id+'/drawing.json',(st.st_mtime_ns,st.st_ctime_ns,st.st_size)),manager.ref_versions[id],catmap[id]['revision'],manager.validators.get(id+'/chinese.svg'),manager.validators.get(id+'/original.svg')),drawing,'application/json; charset=utf-8');return
-  if p=='/api/logic':self.send(logic);return
+  if p.startswith('/api/drawing/') and p.endswith('/line-locations'):
+   id=p[len('/api/drawing/'):-len('/line-locations')]
+   if id not in catmap:self.send({'error':'未找到图纸'},404);return
+   from pipe_locations import find
+   try:result=find(manager,id,q.get('number',[''])[0])
+   except ValueError as err:self.send({'error':str(err)},400);return
+   self.send(result);return
+  if p=='/api/logic':
+   file=BASE/'data/logic.json';st=file.stat()
+   self.cached(('logic',BASE,st.st_mtime_ns,st.st_size),lambda:logic_document(BASE),'application/json; charset=utf-8');return
   if p=='/api/quality':
    quality=json.loads((BASE/'data/quality.json').read_text(encoding='utf-8'));quality['missingReferences']=[dict(r,drawing=d['id']) for d in catalog for r in d['references'] if not r.get('targets') and not r.get('selfReference')]
    quality['review']=[dict(t,drawing=d['id'],code=d['code']) for d in catalog for t in manager.drawing(d['id'])['translations'] if t['review']]
    self.send(quality);return
-  if p=='/api/related':
-   tag=q.get('tag',[''])[0];platform=q.get('platform',[''])[0];target=norm(shorttag(tag));matches=[];team=q.get('team',['工艺'])[0]
-   for r in catalog:
-    if r['platform']!=platform or r.get('team','工艺')!=team:continue
-    for e in r.get('equipment',[]):
-     if norm(shorttag(e['tag']))==target:matches.append(dict(e,drawingId=r['id'],drawingTitle=r['title'],code=r['code']))
-   causes=[c for c in logic.get('causes',[]) if team=='工艺' and c['platform']==platform and (norm(shorttag(c['tag']))==target or any(norm(shorttag(t))==target for t in re.findall(r'(?:[A-Z]+-)?[A-Z]{1,6}-?\d+[A-Z]?',c['original'])))]
-   effects=[e for e in logic.get('effects',[]) if norm(shorttag(e['tag']))==target] if platform=='CEPD' and team=='工艺' else []
-   from site_config import capabilities
-   if not capabilities(manager)['enabled']['logic']:causes=[];effects=[]
-   self.send({'drawings':matches,'causes':causes,'effects':effects});return
   if p.startswith('/download/'):
    parts=p.split('/')
    if len(parts)!=4:self.send({'error':'下载地址无效'},404);return

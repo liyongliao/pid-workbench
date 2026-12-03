@@ -98,9 +98,25 @@ def describe(root,oid):
 
 
 def lookup(root,term,kind,offset):
+    # Keep process objects first and paginate in source ID order within each category.
+    # Two ordered scans can stop at the next page without sorting the whole model.
+    name_filter = ' AND instr(upper(name),upper(?))>0' if term else ''
+    args = (term,) if term else ()
     with connect(root) as db:
-        clause="WHERE (?='' OR kind=?) AND instr(upper(name),upper(?))>0"
-        rows=db.execute("SELECT * FROM objects "+clause+" ORDER BY (kind='构件'),id LIMIT 51 OFFSET ?",(kind,kind,term,offset)).fetchall()
+        def page(predicate, values, skip, limit):
+            return db.execute('SELECT * FROM objects WHERE '+predicate+name_filter+
+                              ' ORDER BY id LIMIT ? OFFSET ?', (*values,*args,limit,skip)).fetchall()
+
+        if kind:
+            rows = page('kind=?', (kind,), offset, 51)
+        else:
+            rows = page("kind!='构件'", (), offset, 51)
+            if len(rows)<51:
+                skip = 0
+                if not rows and offset:
+                    count = db.execute("SELECT count(*) FROM objects WHERE kind!='构件'"+name_filter,args).fetchone()[0]
+                    skip = max(0,offset-count)
+                rows.extend(page("kind='构件'", (), skip, 51-len(rows)))
         return {'rows':[dict(r) for r in rows[:50]],'more':len(rows)>50}
 
 

@@ -4,8 +4,10 @@ import json
 import os
 import re
 import threading
+from functools import lru_cache
 from pathlib import Path
 from access_control import AccessError
+from scripts.references import MAP as PLATFORM_ALIASES
 
 DEFAULT_TEAMS = ('工艺', '动力', '机械', '电气')
 FEATURES = ('drawings', 'equipment', 'models', 'logic', 'schematic')
@@ -106,20 +108,48 @@ def begin(base):
         write(base, settings)
 
 
+@lru_cache(maxsize=2)
+def _logic_document(path, stamp, size):
+    return json.loads(path.read_bytes())
+
+
+def logic_document(base):
+    path = base / 'data/logic.json'
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return {}
+    return _logic_document(path, stat.st_mtime_ns, stat.st_size)
+
+
+def has_logic(base):
+    data = logic_document(base)
+    return bool(data.get('causes') or data.get('effects'))
+
+
 def capabilities(manager):
     root = manager.vault.root if getattr(manager, 'vault', None) else manager.base
     settings = read(root)
     catalog = manager.catalog
+    platforms = sorted({r['platform'] for r in catalog if r.get('platform')})
+    aliases = {alias: dest for alias, dest in PLATFORM_ALIASES.items()
+               if dest in platforms and alias not in platforms}
     models = list((root / 'models').glob('*/editor/index.json'))
     platform_models = list((root / 'models').glob('[kl]/info.json'))
-    logic_file = manager.base / 'data/logic.json'
-    logic = json.loads(logic_file.read_text(encoding='utf-8')) if logic_file.is_file() else {}
     available = dict(drawings=bool(catalog), equipment=any(r.get('equipment') for r in catalog),
-                     models=bool(models), logic=bool(logic.get('causes') or logic.get('effects')), schematic=bool(catalog))
+                     models=bool(models), logic=has_logic(manager.base), schematic=bool(catalog))
     enabled = {key: available[key] and settings['features'][key] == 'auto' for key in FEATURES}
     enabled['equipment'] &= enabled['drawings']
     enabled['schematic'] &= enabled['drawings']
+    try:
+        from project_legends import asset_signature
+        legend_stat = (root / 'legends/catalog.json').stat()
+        legend_revision = '-'.join(map(str, asset_signature(legend_stat)))
+    except FileNotFoundError:
+        legend_revision = None
     return dict(enabled=enabled, available=available, drawingCount=len(catalog), modelCount=len(models),
+                platforms=platforms, platformAliases=aliases,
                 modelPolicy=settings['features']['models'], linkedModels=bool(platform_models) and settings['features']['models']=='auto',
-                hasLegends=(root/'legends/catalog.json').is_file(), teams=settings['teams'], setupRequired=not settings['setupComplete'],
-                **public(root))
+                hasLegends=legend_revision is not None, legendRevision=legend_revision,
+                teams=settings['teams'], setupRequired=not settings['setupComplete'],
+                **{key: settings[key] for key in ('systemName', 'projectName', 'description')})

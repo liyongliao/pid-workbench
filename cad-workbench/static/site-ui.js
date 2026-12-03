@@ -1,6 +1,10 @@
 // Apply the server's capability decisions consistently across the workbench.
-async function initializeSite(){
- const caps=await api('/api/capabilities');S.capabilities=caps;
+async function initializeSite(snapshot){
+ const caps=snapshot||await api('/api/capabilities');
+ const key=S.role+' '+JSON.stringify(caps);
+ if(key===S.capabilitiesKey)return;
+ if(S.capabilities?.legendRevision!==caps.legendRevision)LegendPanel.invalidate();
+ S.capabilities=caps;S.capabilitiesKey=key;
  document.title=caps.systemName;document.querySelector('.brand b').textContent=caps.systemName;document.querySelector('.app-header .project').textContent=caps.projectName;document.querySelector('.brand').title=caps.systemName;
  document.getElementById('pidLegend').hidden=!caps.hasLegends;
  const filter=document.getElementById('teamFilter'),selected=filter.value;

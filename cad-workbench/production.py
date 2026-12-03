@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 import urllib.parse
 import uuid
+from wsgiref.util import FileWrapper
 
 from vault import TEAMS,initialize_empty
 from accounts import require_team, manage
@@ -38,9 +39,7 @@ def sync():
     latest=store.head()
     if generation!=latest:
         new=store.view(latest)
-        manager=Manager(new,recovery=False)
-        manager.vault=store
-        manager.reload()
+        manager=Manager(new,recovery=False,vault=store,previous=server.manager)
         manager.token=server.manager.token
         server.BASE,server.ROOT,server.manager=new,new.parent,manager
         generation=latest
@@ -66,6 +65,7 @@ class Request(server.Handler):
         self.client_address=(env["REMOTE_ADDR"],0)
         self.rfile=env["wsgi.input"]
         self.wfile=io.BytesIO()
+        self.file_body=None
         self.fields=[]
         self.connection=SimpleNamespace(getsockname=lambda:(env["SERVER_NAME"],int(env["SERVER_PORT"])),settimeout=lambda _:None)
         self.server=SimpleNamespace(server_port=int(env["SERVER_PORT"]))
@@ -75,6 +75,15 @@ class Request(server.Handler):
     def send_header(self,k,v):
         if k.lower()!="connection":self.fields.append((k,str(v)))
     def end_headers(self):pass
+
+    def stream_binary(self,stream,ctype,headers,*,decompressing=False):
+        self.file_body=stream
+        self.decompressing=decompressing
+        self.send_response(200)
+        self.send_header('Content-Type',ctype)
+        if not decompressing:self.send_header('Content-Length',str(os.fstat(stream.fileno()).st_size))
+        for key,value in headers.items():self.send_header(key,value)
+        self.end_headers()
 
     def authorize(self,admin=False):
         path=self.path.split("?")[0]
@@ -90,15 +99,6 @@ class Request(server.Handler):
         if path in ('/api/models','/api/nwd/models','/api/platforms'):
             from site_config import read
             if read(store.root)['features']['models']=='off':return self.send([])
-        if path.startswith("/project-legends/"):
-            assets={"catalog.json":"application/json", "old.pdf":"application/pdf", "new.pdf":"application/pdf",
-                    "manual.pdf":"application/pdf", "valves.png":"image/png"}
-            name=path.removeprefix("/project-legends/")
-            file=store.root / "legends" / name
-            if name not in assets or not file.is_file():
-                return self.send({"error":"图例资料未安装"},404)
-            stat=file.stat()
-            return self.cached((path,stat.st_mtime_ns,stat.st_size),file.read_bytes,assets[name])
         if path.startswith("/api/nwd/"):
             from nwd_editor import get
             return get(self,store,path)
@@ -136,8 +136,8 @@ class Request(server.Handler):
         if path=="/api/admin/job":
             jid=urllib.parse.parse_qs(self.path.partition("?")[2]).get("id",[""])[0]
             with contextlib.closing(store.connect()) as db, db:
-                row=db.execute("SELECT status,message FROM jobs WHERE id=?",(jid,)).fetchone()
-            return self.send(dict(row) if row else {"error":"找不到任务"},200 if row else 404)
+                row=db.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+            return self.send(store.job_record(row) if row else {"error":"找不到任务"},200 if row else 404)
         if path=="/api/admin/releases":
             with contextlib.closing(store.connect()) as db, db:
                 return self.send([dict(r,drawings=json.loads(r["drawings"])) for r in db.execute("SELECT * FROM releases ORDER BY rowid DESC LIMIT 100")])
@@ -147,11 +147,14 @@ class Request(server.Handler):
         if path=="/api/health":
             return self.send(dict(name="cad-workbench",version=server.VERSION,instance=server.instance_id(store.root),drawings=len(server.manager.catalog),generation=generation))
         if path=="/api/admin/state":
-            state=server.manager.state()
+            queued={kind:[row for _,row in store.jobs(kind,20)] for kind in ('upload','batch')}
+            state=server.manager.state(upload_limit=0 if len(queued['upload'])>=20 else 20,
+                                       batch_limit=0 if len(queued['batch'])>=20 else 20)
             for kind,target in (("upload",state["uploads"]),("batch",state["drafts"]["jobs"])):
-                recent=[job for k,job in store.jobs() if k==kind]
-                ids={row["id"] for row in recent}
-                target[:]=recent+[row for row in target if row["id"] not in ids and row.get("status") in ("complete","failed")]
+                recent=queued[kind]
+                ids={row['id'] for row in recent}
+                legacy=[row for row in target if row['id'] not in ids and row.get('status') in ('complete','failed')]
+                target[:]=(recent+legacy)[:20]
             status=health()
             state["system"].update(worker=status,canImport=status["ready"])
             if status["online"]:
@@ -175,13 +178,24 @@ def application(env,start_response):
             from native_models import serve
             return serve(req,env,start_response,store.root,path)
         model_asset=req.path.partition("?")[0] in ("/api/models/overview","/api/models/palette","/api/models/detail","/api/models/nearby","/api/models/objects")
-        if req.command=="GET" and (model_asset or path.startswith("/api/nwd/")):
+        if req.command=="GET" and (model_asset or path.startswith(("/api/nwd/", "/project-legends/"))):
             # Immutable model geometry can be served while drawings and drafts are in use.
             if req.authorize():req.get()
             start_response(f"{req.status} {http.HTTPStatus(req.status).phrase}",req.fields)
+            if req.file_body is not None:
+                # Waitress seeks a regular file to size it. Seeking decompressed gzip to EOF reads it twice.
+                wrapper=FileWrapper if req.decompressing else env.get('wsgi.file_wrapper',FileWrapper)
+                return wrapper(req.file_body,128*1024)
             return [req.wfile.getvalue()]
-        if req.command=="POST" and path=="/api/admin/nwd-import":
+        if req.command=="POST" and path in ("/api/admin/nwd-import","/api/admin/upload"):
             req.do_POST()
+            start_response(f"{req.status} {http.HTTPStatus(req.status).phrase}",req.fields)
+            return [req.wfile.getvalue()]
+        if req.command=='GET' and (path in server.CATALOG_ROUTES or server.DRAWING_ROUTE.fullmatch(path)):
+            with guard:
+                sync()
+                req.request_library=server.manager
+            req.do_GET()
             start_response(f"{req.status} {http.HTTPStatus(req.status).phrase}",req.fields)
             return [req.wfile.getvalue()]
         with guard:
@@ -225,6 +239,10 @@ def mutation(handler,path,data):
         if session["role"]!="admin":raise AccessError("仅管理员可维护账号",403)
         return manage(server.access,store,data)
     manager=server.manager
+    if path=="/api/admin/upload":
+        require_team(session,data.get("team"))
+        if not health()["ready"]:raise ValueError("后台转换引擎未就绪")
+        return None
     with store.transaction() as db:
         active=store.active(db)
         if active:
@@ -236,10 +254,7 @@ def mutation(handler,path,data):
         for kind,previous in store.jobs():
             if kind=="batch" and previous.get("actor")==actor and previous.get("counter")==data.get("counter") and previous["status"]=="complete":
                 return previous
-    if path.endswith("/upload"):
-        require_team(session,data.get("team"))
-        if not health()["ready"]:raise ValueError("后台转换引擎未就绪")
-    elif path.endswith("/publish"):
+    if path.endswith("/publish"):
         blocks=drafts(manager.base)["blocks"]
         for row in blocks.values():require_team(session,manager.catmap[row["drawing"]]["team"])
         if not health()["ready"]:raise ValueError("后台转换引擎未就绪，草稿已保留")
@@ -247,10 +262,17 @@ def mutation(handler,path,data):
         if data.get("generation")!=generation:raise ValueError("图库版本已变化，请重新选择修订")
         with contextlib.closing(store.connect()) as db, db:
             release=db.execute("SELECT * FROM releases WHERE id=?",(data.get("release"),)).fetchone()
+            prior=db.execute("SELECT payload FROM jobs WHERE id=?",(data.get("release"),)).fetchone()
         if not release or release["kind"]=="upload":raise ValueError("所选修订没有可恢复的前一版")
         ids=json.loads(release["drawings"])
         for drawing in ids:require_team(session,manager.catmap[drawing]["team"])
-        return store.enqueue("rollback",dict(id="r"+uuid.uuid4().hex,actor=actor,target=release["parent"],status="queued"),ids)
+        job=dict(id="r"+uuid.uuid4().hex,actor=actor,target=release["parent"],status="queued")
+        derived={'plane':'planeRelease','glyphs':'glyphRelease'}.get(release["kind"])
+        if release["kind"]=="rollback" and prior:
+            previous=json.loads(prior['payload'])
+            derived=next((name for name in ('planeRelease','glyphRelease') if previous.get(name)),None)
+        if derived:job[derived]=release['id']
+        return store.enqueue("rollback",job,ids)
     else:
         drawing=data.get("drawing")
         require_team(session,manager.catmap.get(drawing,{}).get("team"))

@@ -1,10 +1,10 @@
-import {safetyRed} from './safety-paint.js';
+import {safetyRed,paintValveOperator} from './safety-paint.js';
 import * as T from 'three';
 import {sheetMaterial} from './industrial-surfaces.js';
 
 const library=new Map(),primitive=new Map();
 const paint={steel:0xb6bec0,case:0x769394,pipe:0x537e83,smallPipe:0x849ca0,motor:0x507475,iron:0x535e62,
- wheel:0xae5039,instrument:0x697d91,dial:0xf0eee5,brass:0xc39556,base:0x536064};
+ wheel:safetyRed,instrument:0x697d91,dial:0xf0eee5,brass:0xc39556,base:0x536064};
 const axis=new T.Vector3(0,1,0), rotation=new T.Quaternion(), pos=new T.Vector3(), scale=new T.Vector3();
 const finishByPaint=new Map([
  [paint.steel,5],[paint.smallPipe,3],[paint.iron,21],[paint.brass,20],[paint.wheel,12],
@@ -36,6 +36,10 @@ export async function loadBlocks(families){
     const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array(buf,8,n*3),3));
     g.setIndex(new T.BufferAttribute(new Uint32Array(buf,8+12*n,m),1));
     g.setAttribute('color',new T.BufferAttribute(new Uint8Array(buf,colorsOffset+(withNormals?12*n:0),n*3),3,true));
+    if(k==='ball'||k==='gate'){
+     g.computeBoundingBox();
+     paintValveOperator([...g.boundingBox.min.toArray(),...g.boundingBox.max.toArray()],g.attributes.position.array,g.index.array,g.attributes.color.array)
+    }
     if(withNormals)g.setAttribute('normal',new T.BufferAttribute(new Float32Array(buf,colorsOffset,n*3),3));
     else g.computeVertexNormals();
     g.userData.shared=true;g.userData.finish=k==='gauge'?7:k==='pump'?8:k==='ball'||k==='flange'||k==='check'?3:0;
@@ -75,13 +79,38 @@ export function buildSheet(root,objects,blocks){
    for(let j=0;j<6;j++){const a=j*Math.PI/3,yy=y+.76*r*Math.sin(a),zz=z+.76*r*Math.cos(a);rod([x-.08,yy,zz],[x+.08,yy,zz],r*.095,paint.iron)}}
  }
  function valve(f){
-  if(f==='check'){part(sphere(),0,0,0,.42,.28,.26,paint.case);rod([-.5,0,0],[.5,0,0],.18,paint.case)}
-  else{
-   for(const k of [-1,1])rod([k*.5,0,0],[k*.03,0,0],.27,paint.case,cone());
-   part(sphere(),0,.03,0,.27,.26,.25,paint.case);
+  rod([-.5,0,0],[.5,0,0],.16,paint.case);
+  if(f==='butterfly'){
+   rod([-.09,0,0],[.09,0,0],.29,paint.case);
+   rod([0,.17,0],[0,.39,0],.055,paint.steel);
+   rod([-.06,.40,0],[.36,.45,0],.046,paint.wheel)
+  }else if(f==='needle'||f==='plugValve'){
+   const hex=geometry('hex',()=>new T.CylinderGeometry(1,1,1,6));
+   part(hex,0,.02,0,.19,.28,.19,paint.steel);
+   rod([0,.12,0],[0,.46,0],.045,paint.iron);
+   rod([f==='needle'?-.22:-.04,.47,0],[f==='needle'?.22:.40,.47,0],.04,paint.wheel)
+  }else if(f==='check'){
+   part(sphere(),0,.02,0,.32,.24,.23,paint.case);
+   rod([0,.12,0],[0,.25,0],.18,paint.steel)
+  }else if(f==='psv'){
+   part(sphere(),0,.02,0,.26,.22,.22,paint.case);
+   rod([0,.12,0],[0,.62,0],.14,paint.case);
+   for(const y of [.20,.56])rod([0,y,0],[0,y+.055,0],.17,paint.steel);
+   rod([0,.62,0],[0,.75,0],.075,paint.iron)
+  }else{
+   if(f==='globe'){
+    part(sphere(),0,.055,0,.30,.24,.23,paint.case);
+    rod([0,.11,0],[0,.34,0],.15,paint.steel,cone())
+   }else{
+    for(const k of [-1,1])rod([k*.5,0,0],[k*.03,0,0],.27,paint.case,cone());
+    part(sphere(),0,.03,0,.27,.26,.25,paint.case)
+   }
    rod([0,.12,0],[0,.61,0],.085,paint.iron);
    if(f==='actuated'){rod([0,.48,0],[0,.65,0],.3,paint.instrument);part(sphere(),0,.64,0,.31,.13,.31,paint.instrument)}
-   else{part(ring(),0,.62,0,.31,.31,.31,paint.wheel,Math.PI/2);
+   else if(f==='sdv'||f==='bdv'){
+    part(box(),0,.53,0,.21,.22,.22,paint.wheel);
+    rod([-.33,.58,0],[.33,.58,0],.13,paint.wheel)
+   }else{part(ring(),0,.62,0,.31,.31,.31,paint.wheel,Math.PI/2);
     for(let j=0;j<3;j++){let a=j*Math.PI*2/3;rod([0,.62,0],[.28*Math.cos(a),.62,.28*Math.sin(a)],.027,paint.wheel)}}
   }
   const off=blocks.has('flange')?.376:.42;
@@ -98,7 +127,7 @@ export function buildSheet(root,objects,blocks){
   rod([0,0,0],[0,.45,0],.07,paint.brass);
   if(f==='transmitter'){part(box(),0,.63,0,.48,.42,.29,paint.instrument);part(sphere(),0,.64,.155,.15,.15,.04,paint.dial)}
   else{rod([0,.65,-.13],[0,.65,.13],.29,paint.iron);rod([0,.65,.13],[0,.65,.145],.25,paint.dial);
-   rod([0,.65,.15],[.14,.76,.15],.019,paint.wheel)}
+   rod([0,.65,.15],[.14,.76,.15],.019,0xae5039)}
  }
  function pump(f){
   part(box(),0,-.24,0,1.24,.09,.55,paint.base);
@@ -226,6 +255,15 @@ export function buildSheet(root,objects,blocks){
      section.push(end)
     }
     route(section.map(p=>pointAt(trims.get(p)||p,height)),r,color)
+   }
+   // Only the source-space preview supplies these two measured points. Keep the original arrow selectable.
+   for(const mark of e.directionMarks||[]){
+    const tip=new T.Vector3(...pointAt(mark.tip,height+r+.13)),tail=new T.Vector3(...pointAt(mark.tail,height+r+.13));
+    const direction=tip.clone().sub(tail),length=clamp(direction.length(),.34,1.4);
+    direction.normalize();owner=mark;
+    put(geometry('flow-arrow',()=>new T.ConeGeometry(1,1,20)),new T.Matrix4().compose(
+     tip.addScaledVector(direction,-length/2),new T.Quaternion().setFromUnitVectors(axis,direction),new T.Vector3(.15,length,.15)),0xd26524);
+    owner=e
    }
    for(const link of e.offSheet||[]){
     const start=pointAt(link.end,height),dir=new T.Vector3().fromArray(link.end).sub(new T.Vector3().fromArray(link.next)).setY(0).normalize();

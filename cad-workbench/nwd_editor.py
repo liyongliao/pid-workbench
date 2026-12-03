@@ -5,10 +5,12 @@ import gzip
 import json
 import math
 import re
+import sqlite3
 from functools import lru_cache
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from access_control import AccessError
+from http_codings import compression_weights
 from vault import now
 
 
@@ -28,21 +30,86 @@ def source(store, model):
     return root, data
 
 
+@lru_cache(maxsize=64)
+def catalog_asset_counts(editor, stamp):
+    from model_assets import asset_counts
+    try:
+        return asset_counts(editor, manifest(editor/'index.json',stamp))
+    except (OSError, ValueError, sqlite3.DatabaseError):
+        # Optional asset sidecars on older/read-only vaults must not hide the source model.
+        return {}
+
+
+def not_modified(req,headers):
+    tag=headers['ETag'].removeprefix('W/')
+    matches=[t.strip().removeprefix('W/') for t in req.headers.get('If-None-Match','').split(',')]
+    if tag not in matches and '*' not in matches:
+        return False
+    req.send_response(304)
+    for key,value in headers.items():req.send_header(key,value)
+    req.end_headers()
+    return True
+
+
+def model_identity(directory, index):
+    file = directory/'info.json'
+    info = json.loads(file.read_bytes()) if file.is_file() else {}
+    source_file = index.get('sourceFile') or info.get('source') or directory.name
+    code = re.search(r'(?:^|[^A-Z0-9])(WHP[A-Z]|CEP[A-Z]?|PRP)(?=[^A-Z0-9]|$)', source_file, re.I)
+    platform = (info.get('platform') or (code[1] if code else '')).upper() or None
+    name = index.get('name') or info.get('name')
+    filename = source_file.replace('\\','/').rsplit('/',1)[-1]
+    if platform == 'WHPG':
+        name = 'G 平台'
+    elif not name or name in (source_file, filename, filename.rsplit('.',1)[0]):
+        name = platform+' 平台' if platform else '工程模型'
+    return dict(name=name, platform=platform, source=source_file, view=info.get('view') or index.get('view'))
+
+
 def get(req, store, path):
     if path=='/api/nwd/models':
         models=[]
         for file in sorted((store.root/'models').glob('*/editor/index.json')):
             model=file.parent.parent.name
             _,index=source(store,model)
-            info_path=file.parent.parent/'info.json'
-            info=json.loads(info_path.read_bytes()) if info_path.is_file() else {}
-            models.append(dict(id=model,name=index.get('name') or info.get('name',model),
-                               source=index.get('sourceFile') or info.get('source',model),
-                               view=info.get('view') or index.get('view')))
+            counts = catalog_asset_counts(file.parent,file.stat().st_mtime_ns)
+            from model_assets import units
+            models.append(dict(id=model,digest=index.get('digest'),tree=index.get('tree'),assetCounts=counts,units=units(index),
+                               **model_identity(file.parent.parent,index)))
         return req.send(models)
     query = parse_qs(req.path.partition('?')[2])
     model = query.get('model',['l'])[0]
     root, index = source(store,model)
+    if path=='/api/nwd/assets':
+        from model_assets import search
+        if 'v' in query and query['v'][0]!=index.get('digest'):
+            return req.send({'error':'模型版本已变化，请重新打开构件目录'},409)
+        return req.send(search(root,index,query))
+    if path=='/api/nwd/asset.glb':
+        from model_assets import glb_key, open_glb
+        node=int(query.get('node',['-1'])[0])
+        if query.get('v',[index['digest']])[0]!=index['digest']:
+            return req.send({'error':'源模型版本已变化，请重新选择资产'},409)
+        revision=('component-glb-v2',index['digest'],index.get('tree'),index.get('members'),(root/'index.json').stat().st_mtime_ns,node)
+        mapped=query.get('sourceRuns')==['1']
+        gzip_weight,identity_weight=compression_weights(req.headers.get('Accept-Encoding',''))
+        encoded=gzip_weight>0 and gzip_weight>=identity_weight
+        if not encoded and identity_weight<=0:
+            return req.send({'error':'请求未接受可用的资产压缩格式'},406)
+        etag='W/"'+glb_key(revision,mapped)+'"'
+        name=model_identity(root.parent,index)['name']+'-'+str(node)+'.glb'
+        headers={'ETag':etag,'Cache-Control':'private, no-cache','Vary':'Cookie, Accept-Encoding',
+                 'Content-Disposition':"attachment; filename*=UTF-8''"+quote(name,safe='')}
+        if encoded:
+            headers['Content-Encoding']='gzip'
+        if req.headers.get('If-None-Match'):
+            from model_assets import search
+            items=search(root,index,{'node':[str(node)]})['rows']
+            if not items or items[0]['node']!=node:
+                raise ValueError('请选择有源几何的资产节点')
+            if not_modified(req,headers):return
+        stream=open_glb(root,index,node,revision,encoded,mapped)
+        return req.stream_binary(stream,'model/gltf-binary',headers)
     if path=='/api/nwd/index':
         return req.cached((model,(root/'index.json').stat().st_mtime_ns),lambda:index,'application/json')
     if path=='/api/nwd/asset':
@@ -50,19 +117,17 @@ def get(req, store, path):
         if not re.fullmatch('[0-9a-f]{64}',key) or not (root/(key+'.gz')).is_file():
             return req.send({'error':'找不到模型分块'},404)
         file = root/(key+'.gz')
-        etag = '"'+key+'"'
-        headers = {'ETag':etag,'Cache-Control':'private, max-age=31536000, immutable','Vary':'Cookie, Accept-Encoding'}
-        if req.headers.get('If-None-Match')==etag:
-            req.send_response(304)
-            for k,v in headers.items():
-                req.send_header(k,v)
-            return req.end_headers()
-        packed = file.read_bytes()
-        if re.search(r'(?:^|,)\s*gzip\s*(?:,|$)',req.headers.get('Accept-Encoding',''),re.I):
+        gzip_weight,identity_weight=compression_weights(req.headers.get('Accept-Encoding',''))
+        headers={'ETag':'W/"'+key+'"','Cache-Control':'private, max-age=31536000, immutable','Vary':'Cookie, Accept-Encoding'}
+        use_gzip=gzip_weight>0 and gzip_weight>=identity_weight
+        if use_gzip:
             headers['Content-Encoding']='gzip'
-        else:
-            packed=gzip.decompress(packed)
-        return req.send(packed,ctype='application/json' if key==index['tree'] else 'application/octet-stream',headers=headers)
+        elif identity_weight<=0:
+            return req.send({'error':'请求未接受可用的模型压缩格式'},406)
+        if not_modified(req,headers):return
+        ctype='application/json' if key==index.get('tree') else 'application/octet-stream'
+        stream=file.open('rb') if use_gzip else gzip.open(file,'rb')
+        return req.stream_binary(stream,ctype,headers,decompressing=not use_gzip)
     if path=='/api/nwd/scene':
         revision = query.get('rev',['latest'])[0]
         where = 'model=? AND digest=?'

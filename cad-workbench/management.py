@@ -1,9 +1,10 @@
 """Local CAD management: persistent overrides, source upload jobs, and missing-reference reports."""
 from pathlib import Path
+from functools import lru_cache
 import copy,collections,datetime,hashlib,html,json,math,os,re,secrets,subprocess,sys,threading,uuid
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'scripts'))
-from references import keys,codes
+from references import keys,codes,source_number,resolve_explicit_source
 
 def write_json(path,data):
  path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
@@ -13,19 +14,36 @@ def read_json(path,default=None):
 def stamp():return datetime.datetime.now().astimezone().isoformat(timespec='seconds')
 def signature(drawing,handle,code):return drawing+'|'+handle+'|'+code
 
+@lru_cache(maxsize=512)
+def local_drawing_digest(path,mtime,ctime,size):
+ with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+
+class LibraryChanged(Exception):
+ """The local publisher replaced a drawing while a whole-library query was running."""
+
+
 class Manager:
- def __init__(self,base=BASE,recovery=True):
-  from workspace import initialize
+ def __init__(self,base=None,recovery=True,vault=None,previous=None):
+  from workspace import initialize,data_root
+  if base is None:base=data_root()
   initialize(base)
   self.base=Path(base);self.lock=threading.RLock();self.import_lock=threading.Lock();self.token=secrets.token_urlsafe(32)
+  self.vault=vault
+  from job_history import JobHistory
+  self.upload_jobs=JobHistory(self.base/'data/upload-jobs')
+  self.attribute_jobs=JobHistory(self.base/'data/attribute-jobs')
+  self.batch_jobs=JobHistory(self.base/'data/attribute-batches','*/job.json')
   self.override_path=self.base/'data/manual-links.json'
   if recovery:
    from attribute_drafts import recover
    recover(self.base)
-   for p in (self.base/'data/upload-jobs').glob('*.json'):
-    j=read_json(p)
-    if j.get('status') not in ('complete','failed'):
-     j.update(status='failed',message='服务重启中断了导入，请重新上传。原文件已保留。');write_json(p,j)
+   from drawing_uploads import recover_local
+   for journal in (self.base/'data/upload-recovery').glob('u*'):
+    if read_json(self.base/'data/upload-jobs'/(journal.name+'.json'),{}).get('status')=='complete':
+     import shutil
+     shutil.rmtree(journal)
+    else:recover_local(self.base,journal)
    for p in (self.base/'data/attribute-jobs').glob('*.json'):
     j=read_json(p)
     if j.get('status') not in ('complete','failed'):
@@ -35,19 +53,31 @@ class Manager:
       os.replace(backup,live)
       for name,content in read_json(folder/'previous-indexes.json',{}).items():write_json(self.base/'data'/name,content)
      j.update(status='failed',message='服务重启中断了属性保存，请重新提交；上次正式图纸已保留。');write_json(p,j)
-  self.reload()
- def reload(self,pending_links=None):
+  self.reload(previous=previous)
+  if recovery:
+   for path in (self.base/'data/upload-jobs').glob('*.json'):
+    job=read_json(path)
+    if job['status'] not in ('complete','failed'):self.queue_local_upload(job['id'])
+ def reload(self,pending_links=None,previous=None):
   self.validators=read_json(self.base/'data/validators.json',{})
+  from assembly_identity import known
+  self.assembly_digests={id:entry[1] for id,entry in known(self.vault,self.base,self.validators).items()}
   self.manifest={r['id']:r for r in read_json(self.base/'data/manifest.json',[])}
   self.base_catalog=read_json(self.base/'data/catalog.json',[])
   self.overrides=pending_links if pending_links is not None else self.vault.overrides() if getattr(self,'vault',None) else read_json(self.override_path,{'revision':0,'links':{},'history':[]})
-  self.catalog=copy.deepcopy(self.base_catalog);self.catmap={r['id']:r for r in self.catalog}
+  self.catalog=[dict(d,references=[r.copy() for r in d.get('references',[])]) for d in self.base_catalog];self.catmap={r['id']:r for r in self.catalog}
   revisions=read_json(self.base/'data/attribute-edits.json',{}).get('revisions',{})
+  source_numbers={id:source_number(record) for id,record in self.manifest.items()}
   for d in self.catalog:
    d['revision']=revisions.get(d['id'],0)
    d['team']=self.manifest[d['id']].get('team','工艺')
+   if d.get('platform')=='PRP':
+    from autoflow_objects import equipment_references
+    omit=equipment_references(self.base,self.manifest[d['id']],((r['handle'],r.get('context','')) for r in d['references']))
+    if omit:d['references']=[r for r in d['references'] if r['handle'] not in omit]
    for ref in d.get('references',[]):
     if len(ref['targets'])>1:ref['preferredTarget']=None
+    resolve_explicit_source(ref,d['id'],source_numbers)
   for sid,patch in self.overrides['links'].items():
    d=self.catmap.get(patch['drawing'])
    if not d:continue
@@ -59,29 +89,98 @@ class Manager:
   # Calculated once per committed library refresh, never per reader.
   def digest(value):return hashlib.sha256(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
   self.ref_versions={r['id']:digest(r['references']) for r in self.catalog}
-  self.library_version=digest([self.catalog,self.overrides['revision'],[(r['id'],r.get('workingDxf')) for r in self.manifest.values()]])
-  from search_index import SearchIndex
-  self.search_index=SearchIndex(self.catalog)
-  self.report=self.missing_report()
+  # A reader can keep a tab open across a software upgrade of the same CAD release.
+  from drawing_marks import CACHE_DIR as recognition_version
+  self.library_version=digest([self.catalog,self.overrides['revision'],[(r['id'],r.get('workingDxf')) for r in self.manifest.values()],
+                               self.validators,self.assembly_digests,recognition_version])
+  self.asset_root=Path(self.vault.root) if self.vault else self.base
+  self.legend_key=None
+  self.refresh_legend(previous.search_index if previous else None)
+  self.report=self.missing_report(previous)
   self.export_report()
+ def drawing_digest(self,id):
+  digest=self.validators.get(id+'/drawing.json')
+  if self.vault and digest:return digest
+  path=self.base/'output'/id/'drawing.json';stat=path.stat()
+  return local_drawing_digest(path,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size)
+ def refresh_legend(self,previous=None):
+  from sheet_objects import project_types
+  from drawing_marks import load_marks, printed_fields
+  from inch_dimensions import load_dimensions
+  from cad_blocks import load_blocks
+  from prp_annotations import load_review
+  from search_index import SearchIndex
+  project=project_types(self.asset_root,'PRP')
+  if self.legend_key==project[1]:return self.legend_key
+  records,base,root,validators=self.manifest,self.base,self.asset_root,self.validators
+  def derived(id,loader):
+   if self.vault:
+    # Managed revisions have immutable files. Keep a request's revision and legend together.
+    digest=validators.get(id+'/drawing.json')
+    if not digest:
+     path=base/'output'/id/'drawing.json';stat=path.stat()
+     digest=local_drawing_digest(path,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size)
+    return loader(base,records[id],root,digest)
+   # Local publication updates files in place. Hold its lock for one drawing only.
+   with self.lock:
+    if self.manifest is not records:raise LibraryChanged()
+    return loader(base,records[id],root,self.drawing_digest(id))
+  def marks(base,record,root,digest):return load_marks(base,record,root,digest,project)
+  def review(base,record,root,digest):return load_review(base,record,root,digest,project)
+  self.review_annotations=lru_cache(maxsize=128)(lambda id:derived(id,review))
+  from valve_locations import load_locations
+  def locations(base,record,root,digest):return load_locations(base,record,root,digest,project)
+  self.valve_locations=lru_cache(maxsize=128)(lambda id:derived(id,locations))
+  def fittings(base,record,root,digest):return load_locations(base,record,root,digest,project,('管件',))
+  self.fitting_locations=lru_cache(maxsize=128)(lambda id:derived(id,fittings))
+  self.search_index=SearchIndex(self.catalog,lambda id:derived(id,marks),previous or getattr(self,'search_index',None),
+                                blocks=lambda id:derived(id,load_blocks),printed=lambda id:derived(id,printed_fields),
+                                dimensions=lambda id:derived(id,load_dimensions),
+                                valves=self.valve_locations,fittings=self.fitting_locations)
+  self.legend_project=project
+  self.legend_key=project[1]
+  return self.legend_key
+ def catalog_view(self):
+  """Keep a request's catalog, search tables and CAD revision together across a publication."""
+  with self.lock:
+   self.refresh_legend()
+   return copy.copy(self)
+ def warm_catalog(self,view):
+  from warm_indexes import schedule
+  with self.lock:
+   if self.search_index is view.search_index:schedule(self)
  def drawing(self,id):return read_json(self.base/'output'/id/'drawing.json')
- def missing_report(self):
-  groups={}
+ def missing_report(self,previous=None):
+  groups={};reusable={}
+  if previous:
+   for group in previous.report['groups']:
+    for row in group['occurrences']:
+     id=row['drawing'];digest=self.validators.get(id+'/drawing.json')
+     if digest and digest==previous.validators.get(id+'/drawing.json') and self.ref_versions.get(id)==previous.ref_versions.get(id):
+      reusable.setdefault(id,{})[(row['handle'],row['code'])]=row
+  def append_occurrence(ref,row):
+   key=ref['key'];group=groups.setdefault(key,{'key':key,'platform':key.split('-')[0],'codes':[],'occurrences':[]})
+   if ref['code'] not in group['codes']:group['codes'].append(ref['code'])
+   group['occurrences'].append(row)
   for d in self.catalog:
    missing=[r for r in d['references'] if not r.get('targets') and not r.get('selfReference')]
    if not missing:continue
+   prior=reusable.get(d['id'])
+   if prior and all((r['handle'],r['code']) in prior for r in missing):
+    for r in missing:
+     row=prior[(r['handle'],r['code'])]
+     append_occurrence(r,dict(row,sourceCode=d['code'],sourceTitle=d['title'],sourcePlatform=d['platform'],sourceFile=d['source']))
+    continue
    doc=self.drawing(d['id']);items={i['handle']:i for i in doc['items']};x0,y0,x1,y1=doc['extents'];w=x1-x0;h=y1-y0
    for r in missing:
     x,y=r.get('xy',items.get(r['handle'],{}).get('xy',[x0,y0]));nx=max(0,min(.9999,(x-x0)/w));ny=max(0,min(.9999,(y1-y)/h))
     zone=['上部','中部','下部'][min(2,int(ny*3))]+' · '+['左侧','中间','右侧'][min(2,int(nx*3))]
     grid=chr(65+int(ny*6))+str(1+int(nx*8))
     near=sorted((t for t in doc['texts'] if t['handle']!=r['handle'] and t.get('zh')),key=lambda t:(t['xy'][0]-x)**2+(t['xy'][1]-y)**2)[:3]
-    k=r['key'];g=groups.setdefault(k,{'key':k,'platform':k.split('-')[0],'codes':[],'occurrences':[]})
-    if r['code'] not in g['codes']:g['codes'].append(r['code'])
     raw=next((t['text'] for t in doc['texts'] if t['handle']==r['handle'] and r['code'] in codes(t['text'])),r['context'])
     fields=[a['key'] for a in items.get(r['handle'],{}).get('attributes',[]) if r['code'] in codes(a.get('original',''))]
     origin='块属性 '+','.join(fields) if fields else 'CAD 文字标注'
-    g['occurrences'].append({'drawing':d['id'],'sourceCode':d['code'],'sourceTitle':d['title'],'sourcePlatform':d['platform'],'sourceFile':d['source'],'handle':r['handle'],'code':r['code'],'context':raw,'referenceType':origin,'xy':[round(x,3),round(y,3)],'zone':zone,'grid':grid,'nearby':' / '.join(t['zh'] for t in near)[:250],'locatable':r['handle'] in items,'url':'http://127.0.0.1:8765/?loc='+r['handle']+'#'+d['id']})
+    append_occurrence(r,{'drawing':d['id'],'sourceCode':d['code'],'sourceTitle':d['title'],'sourcePlatform':d['platform'],'sourceFile':d['source'],'handle':r['handle'],'code':r['code'],'context':raw,'referenceType':origin,'xy':[round(x,3),round(y,3)],'zone':zone,'grid':grid,'nearby':' / '.join(t['zh'] for t in near)[:250],'locatable':r['handle'] in items,'url':'http://127.0.0.1:8765/?loc='+r['handle']+'#'+d['id']})
   gs=sorted(groups.values(),key=lambda g:(g['platform'],g['key']));platforms=[]
   for p in sorted({g['platform'] for g in gs}):
    pg=[g for g in gs if g['platform']==p];platforms.append({'platform':p,'drawings':len(pg),'occurrences':sum(len(g['occurrences']) for g in pg)})
@@ -103,12 +202,12 @@ class Manager:
     parts.append('</tbody></table>')
   report='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>缺失关联 DWG 补图清单</title><style>body{font:14px/1.7 system-ui;margin:40px auto;max-width:1200px;padding:0 24px;color:#253039}h1{font-size:26px}h2{margin-top:40px;border-bottom:2px solid #d85a31}h3{margin-bottom:4px}small{font-size:12px;color:#6b7378}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{padding:12px;text-align:left;border:1px solid #ddd;vertical-align:top;overflow-wrap:anywhere}th{background:#f4f2ee}a{color:#b5431e}details{font-size:11px}@media print{body{margin:0;font-size:10pt}tr{break-inside:avoid}h2,h3{break-after:avoid}}</style>'+''.join(parts)+'</html>'
   (out/'缺失关联图号清单.html').write_text(report,encoding='utf-8');(out/'缺失关联图号清单.txt').write_text('\n'.join(text),encoding='utf-8');(self.base/'未提供的关联DWG清单.txt').write_text('\n'.join(text),encoding='utf-8');write_json(out/'missing-references.json',r)
- def state(self):
-  attribute_jobs=[{k:v for k,v in read_json(p).items() if k not in ('attributes','blocks')} for p in (self.base/'data/attribute-jobs').glob('*.json')]
+ def state(self,upload_limit=20,batch_limit=20):
+  attribute_jobs=[{k:v for k,v in row.items() if k not in ('attributes','blocks')} for row in self.attribute_jobs.rows(limit=30)]
   from attribute_drafts import summary
   from cad_runtime import converter_status
   from diagnostics import snapshot
-  return {'system':snapshot(self),'drafts':summary(self),'cadRuntime':converter_status(),'token':self.token,'revision':self.overrides['revision'],'missing':self.report,'manualLinks':list(self.overrides['links'].values()),'attributeJobs':sorted(attribute_jobs,key=lambda j:j['createdAt'],reverse=True)[:30],'uploads':sorted([read_json(p) for p in (self.base/'data/upload-jobs').glob('*.json')],key=lambda j:j['createdAt'],reverse=True)[:20]}
+  return {'system':snapshot(self),'drafts':summary(self,batch_limit),'cadRuntime':converter_status(),'token':self.token,'revision':self.overrides['revision'],'missing':self.report,'manualLinks':list(self.overrides['links'].values()),'attributeJobs':attribute_jobs,'uploads':self.upload_jobs.rows(limit=upload_limit)}
  def edit_link(self,data):
   with self.lock:
    if data.get('revision')!=self.overrides['revision']:raise ValueError('关联已被其他窗口修改，请重新打开编辑器后保存。')
@@ -160,9 +259,15 @@ class Manager:
   status=converter_status()
   if not getattr(self,'vault',None) and not status['available']:raise ValueError(status['message'])
   if not getattr(self,'vault',None):drawing_font()
-  if not self.import_lock.acquire(blocking=False):raise ValueError('已有图纸正在导入，请等待完成后再上传')
-  id='u'+uuid.uuid4().hex[:12];folder=self.base/'uploads'/id;folder.mkdir(parents=True);path=folder/filename
-  try:
+  from drawing_uploads import validate_keys,replay
+  import tempfile,shutil
+  identifiers=validate_keys(meta)
+  vault=getattr(self,'vault',None)
+  uid='u'+uuid.uuid4().hex[:12]
+  incoming=(vault.root/'work'/'incoming-dwg') if vault else self.base/'uploads'
+  incoming.mkdir(parents=True,exist_ok=True)
+  with tempfile.TemporaryDirectory(dir=incoming,prefix='receive-') as tmp:
+   path=Path(tmp)/filename
    digest=hashlib.sha256();remaining=length
    with path.open('wb') as f:
     while remaining:
@@ -171,39 +276,71 @@ class Manager:
      f.write(chunk);digest.update(chunk);remaining-=len(chunk)
    with path.open('rb') as f:header=f.read(6)
    if not re.fullmatch(rb'AC10[0-9]{2}',header):raise ValueError('文件不是有效的 DWG，不能仅修改扩展名后上传')
-   existing=next((r for r in self.manifest.values() if r['sha256']==digest.hexdigest() and r.get('team','工艺')==team),None)
-   if existing:raise ValueError('此 DWG 已在目录中：'+existing['code']+'。请直接编辑关联。')
-   job={'id':id,'actor':meta.get('_actor','管理员'),'filename':filename,'team':team,'code':code,'title':title,'platform':platform,'sha256':digest.hexdigest(),'source':str(path.relative_to(self.base.parent)),'createdAt':stamp(),'status':'queued','message':'已接收，准备转换 CAD'}
-   if getattr(self,'vault',None):
+   dest=self.base/'uploads'/uid/filename
+   job=dict(id=uid,actor=meta.get('_actor','管理员'),filename=filename,team=team,code=code,title=title,platform=platform,
+            sha256=digest.hexdigest(),source=str(dest.relative_to(self.base.parent)),createdAt=stamp(),
+            status='queued',message='已接收，等待后台转换',**identifiers)
+   if vault:
     from vault import archive
-    archive(self.vault.root,path,job['sha256']);job['archived']=True;path.unlink()
-   write_json(self.base/'data/upload-jobs'/f'{id}.json',job)
-   if getattr(self,'vault',None):
-    self.vault.enqueue('upload',dict(job,drawing=id),[id]);self.import_lock.release()
-   else:threading.Thread(target=self.run_import,args=(id,),daemon=True).start()
-   return job
-  except:
-   path.unlink(missing_ok=True);folder.rmdir();self.import_lock.release();raise
- def run_import(self,id):
-  jobpath=self.base/'data/upload-jobs'/f'{id}.json'
-  try:
-   with (self.base/'uploads'/id/'import.log').open('w') as log:
-    p=subprocess.run([sys.executable,str(BASE/'scripts/import_drawing.py'),str(self.base),id],stdout=log,stderr=log,timeout=600,env=dict(os.environ,PID_DATA_ROOT=str(self.base)))
-   if p.returncode:raise RuntimeError('CAD 转换或校验失败，请检查文件是否可在 CAD 中打开。详情已保存在该次上传的 import.log。')
-   bundle=read_json(self.base/'uploads'/id/'result.json')
+    archive(vault.root,path,job['sha256'],received=True)
+    job['archived']=True
+    return vault.receive_upload(job,skip_existing=meta.get('ifPresent')=='skip')
    with self.lock:
-    old_manifest=read_json(self.base/'data/manifest.json');old_catalog=read_json(self.base/'data/catalog.json');old_titles=read_json(self.base/'data/titles.json',{})
+    if job.get('requestId'):
+     previous=self.upload_jobs.rows(limit=1,**{k:job.get(k) for k in ('actor','requestId','batchId')})
+     if previous:return replay(previous[0],job)
+    matching=self.upload_jobs.rows(sha256=job['sha256'])
+    if any(other.get('status') not in ('complete','failed') and other.get('team','工艺')==team for other in matching):
+     if meta.get('ifPresent')=='skip':return {'duplicate':'processing'}
+     raise ValueError('该专业已接收相同 DWG，请查看处理中任务')
+    if any(r['sha256']==job['sha256'] and r.get('team','工艺')==team for r in self.manifest.values()):
+     if meta.get('ifPresent')=='skip':return {'duplicate':'present'}
+     raise ValueError('该专业中已有相同的 DWG 原件')
+    dest.parent.mkdir(parents=True)
     try:
-     write_json(self.base/'data/manifest.json',old_manifest+[bundle['manifest']]);write_json(self.base/'data/catalog.json',old_catalog+[bundle['catalog']]);write_json(self.base/'data/titles.json',dict(old_titles,**{id:bundle['catalog']['title']}))
-     # Publication uses the same source-based resolver as the original 228 drawings.
-     import references
-     oldbase=references.BASE;references.BASE=self.base
-     try:references.rebuild()
-     finally:references.BASE=oldbase
-     self.reload()
-    except:
-     write_json(self.base/'data/manifest.json',old_manifest);write_json(self.base/'data/catalog.json',old_catalog);write_json(self.base/'data/titles.json',old_titles);self.reload();raise
-   job=read_json(jobpath);job.update(status='complete',message='导入完成，已建立图形、设备与关联索引',drawing=id,finishedAt=stamp());write_json(jobpath,job)
-  except Exception as ex:
-   job=read_json(jobpath);job.update(status='failed',message=str(ex),finishedAt=stamp());write_json(jobpath,job)
-  finally:self.import_lock.release()
+     path.replace(dest)
+     write_json(self.base/'data/upload-jobs'/(uid+'.json'),job)
+    except Exception:
+     shutil.rmtree(dest.parent)
+     raise
+    self.queue_local_upload(uid)
+    return job
+
+ def queue_local_upload(self,uid):
+  from concurrent.futures import ThreadPoolExecutor
+  from drawing_uploads import parallelism
+  with self.lock:
+   if not hasattr(self,'upload_pool'):
+    self.upload_pool=ThreadPoolExecutor(max_workers=parallelism(),thread_name_prefix='cad-upload')
+   self.upload_pool.submit(self.run_import,uid)
+
+ def run_import(self,uid):
+  import shutil,tempfile
+  from drawing_uploads import backup_drawing,backup_local,recover_local,convert,install_artifacts,merge,finish_record
+  path=self.base/'data/upload-jobs'/(uid+'.json')
+  job=read_json(path)
+  try:
+   write_json(path,dict(job,status='processing',message='正在转换与回读校验'))
+   work=self.base/'data/upload-work'
+   work.mkdir(parents=True,exist_ok=True)
+   with tempfile.TemporaryDirectory(dir=work,prefix=uid+'-') as tmp:
+    stage=Path(tmp)/'library'
+    try:convert(stage,job,self.base,self.base.parent)
+    finally:
+     log=stage/'uploads'/uid/'import.log'
+     if log.exists():shutil.copy2(log,self.base/'uploads'/uid/'import.log')
+    write_json(path,dict(job,status='processing',message='已通过 CAD 校验，等待发布'))
+    with self.import_lock,self.lock:
+     journal=backup_local(self.base,job)
+     try:
+      install_artifacts(stage,self.base,uid)
+      merge(self.base,job,before_change=lambda drawing:backup_drawing(self.base,journal,drawing))
+      self.reload()
+      finish_record(self.base,job)
+     except Exception:
+      recover_local(self.base,journal)
+      self.reload()
+      raise
+     else:shutil.rmtree(journal)
+  except Exception as exc:
+   write_json(path,dict(job,status='failed',message=str(exc),finishedAt=stamp()))
