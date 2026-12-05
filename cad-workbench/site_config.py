@@ -21,7 +21,7 @@ def root_path(base=None):
 def read(base=None):
     root = root_path(base)
     file = root / 'data/system-settings.json'
-    defaults = dict(version=1, revision=0, systemName='工程图纸管理系统', projectName='工程资料中心',
+    defaults = dict(legendStandards={'PRP':'prp'} if (root/'legends/prp.pdf').is_file() else {}, version=1, revision=0, systemName='工程图纸管理系统', projectName='工程资料中心',
                     description='集中管理图纸、专业与模型，让工程资料更易查找。', setupComplete=False,
                     teams=[dict(name=t, enabled=True, tagFields=[], searchFields=[]) for t in DEFAULT_TEAMS],
                     features={key: 'off' if key == 'schematic' else 'auto' for key in FEATURES})
@@ -81,6 +81,10 @@ def save(base, data, catalog=()):
         current = read(base)
         if data.get('revision') != current['revision']:raise AccessError('设置已被其他管理员更新，请刷新后重新修改', 409)
         out = validate(data)
+        standards = data.get('legendStandards', current['legendStandards'])
+        if not isinstance(standards,dict) or any(not isinstance(k,str) or not k or len(k)>120 or v not in ('old','new','manual','prp') or (v=='prp' and k!='PRP') for k,v in standards.items()):
+            raise ValueError('平台图例标准无效')
+        out['legendStandards'] = standards
         names = {t['name'] for t in out['teams']}
         # Keep names stable for existing drawings and authorizations; disable instead.
         removed = {t['name'] for t in current['teams']} - names
@@ -136,8 +140,11 @@ def capabilities(manager):
                if dest in platforms and alias not in platforms}
     models = list((root / 'models').glob('*/editor/index.json'))
     platform_models = list((root / 'models').glob('[kl]/info.json'))
+    from platform_logic import snapshot, table_path
+    matrices = snapshot(root, platforms)
+    sources = {p: sorted(f.name for f in (root/'site/logic-sources'/table_path(root,p,'ESD').parent.name).glob('*') if f.is_file()) for p in platforms}
     available = dict(drawings=bool(catalog), equipment=any(r.get('equipment') for r in catalog),
-                     models=bool(models), logic=has_logic(manager.base), schematic=bool(catalog))
+                     models=bool(models), logic=any(matrices.values()) or has_logic(manager.base), schematic=bool(catalog))
     enabled = {key: available[key] and settings['features'][key] == 'auto' for key in FEATURES}
     enabled['equipment'] &= enabled['drawings']
     enabled['schematic'] &= enabled['drawings']
@@ -148,7 +155,7 @@ def capabilities(manager):
     except FileNotFoundError:
         legend_revision = None
     return dict(enabled=enabled, available=available, drawingCount=len(catalog), modelCount=len(models),
-                platforms=platforms, platformAliases=aliases,
+                platforms=platforms, platformAliases=aliases, legendStandards=settings['legendStandards'], logicVersions=matrices, logicSources=sources,
                 modelPolicy=settings['features']['models'], linkedModels=bool(platform_models) and settings['features']['models']=='auto',
                 hasLegends=legend_revision is not None, legendRevision=legend_revision,
                 teams=settings['teams'], setupRequired=not settings['setupComplete'],

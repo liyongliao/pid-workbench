@@ -175,3 +175,31 @@ test('PRP 圆内已拼成的位号与双向取样标注可直接查图例',()=>{
  assert.equal(choice.kind,'取样接口');assert.deepEqual(choice.tags,['SC1']);
  assert.ok(choice.attribution.get('SC1').has('CAD 双向句柄'));
 });
+
+test('平台采用所选标准，默认旧 ASME；PRP 专用表支持多位阀体及叠加特征',()=>{
+ const modern='10"-WF-10001-G1SI0Z';
+ assert.equal(decode(modern,catalog,'WHPB'),null);
+ assert.equal(decode(modern,catalog,'WHPB','new').source,'new');
+ assert.equal(decode('15D10-2R',catalog,'WHPB','new'),null);
+ const fields={'阀门类型':{B:'球阀'},'压力':{E:'等级'},'阀体材料':{'10':'超级双相不锈钢'},'内件':{E:'双相不锈钢'},'连接方式':{J:'RTJ'},'特征':{F:'通径',I:'防火'}};
+ const c={...catalog,platforms:{PRP:{valveNumberFields:fields}}};
+ const result=decode('4"BE10EJFI',c,'PRP');
+ assert.equal(result.source,'valve-number');
+ assert.deepEqual(result.fields.slice(2).map(f=>f.meaning),['球阀','等级','超级双相不锈钢','双相不锈钢','环连接面法兰（RTJ）','通径','防火']);
+ assert.equal(decode('4"BE10EJFI',c,'WHPB'),null);
+ const unlisted=decode('BA1CRF1',c,'PRP').fields;
+ assert.equal(unlisted.find(f=>f.name==='阀门类型').meaning,'球阀');
+ assert.match(unlisted.at(-1).meaning,/未列/);
+});
+
+test('PRP 编号表的连接方式翻译保留缩写及两端的连接含义',()=>{
+ const c={platforms:{PRP:{valveNumberFields:{'连接方式':{R:'RF',F:'FF',X:'SW',B:'BW×NPT',N:'RTJ×NPT',M:'特殊连接，见原表备注 1'}}}}};
+ for(const [code,meaning] of Object.entries({
+  R:'突面法兰（RF）',F:'平面法兰（FF）',X:'承插焊（SW）',
+  B:'对焊 × 美制管螺纹（BW × NPT）',N:'环连接面法兰 × 美制管螺纹（RTJ × NPT）',
+  M:'特殊连接，见原表备注 1'
+ })){
+  const result=decode('3"BA1C'+code,c,'PRP', 'prp');
+  assert.deepEqual(result.fields.find(f=>f.name==='连接方式'),{name:'连接方式',code,meaning});
+ }
+});

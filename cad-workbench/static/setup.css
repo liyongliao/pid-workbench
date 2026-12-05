@@ -19,3 +19,44 @@ product-header a.product-account{color:var(--ui-ink)}
 @keyframes setup-step-in{from{transform:translateY(3px);opacity:.72}to{transform:translateY(0);opacity:1}}
 @media(max-width:680px){.import-types{grid-template-columns:1fr}.setup-layout h1{font-size:23px}.setup-layout #stepActions{flex-wrap:wrap}.setup-layout #stepActions>div{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){#content:focus-within:has(h2:focus){animation:none}}
+
+.matrix-import{margin-top:22px;border:1px solid var(--ui-line);border-radius:12px;background:#fff;padding:19px;display:grid;gap:15px}
+.matrix-import-head,.matrix-upload,.platform-legend-row{display:flex;align-items:center;gap:12px}
+.matrix-import-head{justify-content:space-between;align-items:flex-start}
+.matrix-import h3,.matrix-import h4{margin:0;font-size:16px}
+.matrix-import h3{font-size:20px}
+.matrix-import p{margin:4px 0 0;font-size:13px;color:var(--ui-muted)}
+#matrixState{flex:none;border:1px solid var(--ui-line);padding:3px 9px;border-radius:6px;color:var(--ui-muted);font-size:12px}
+#matrixState.installed{background:#edf4ee;color:#2e5c46;border-color:#dce9dd}
+.matrix-scope{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.matrix-import label,.platform-legend-row label{margin:0;font-size:13px}
+.matrix-template-panel{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;background:#f5f7f7;border:1px solid #e6ebeb;padding:15px;border-radius:8px}
+.matrix-actions{margin-top:10px;display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px}
+.matrix-actions a{font-size:13px}
+.matrix-import .button,.matrix-import button,.platform-legend-settings button{padding:7px 12px}
+.matrix-template-preview{border-collapse:collapse;margin:0;font-size:12px;background:#fff;text-align:center;color:#233b50}
+.matrix-template-preview :is(th,td){padding:5px 8px;border:1px solid #d7e1e6;white-space:nowrap}
+.matrix-template-preview th{background:#e9f0f4;font-weight:600}
+.matrix-template-preview td.marked{background:#edf5f7}
+.matrix-upload{border:1px dashed #aebdbb;border-radius:8px;padding:14px;flex-wrap:wrap}
+.matrix-upload.dragging{background:#edf4ef;border-color:#637b72}
+.matrix-upload>div{flex:1 1 168px;min-width:0}
+#matrixFileName{display:block;font-size:12px;color:var(--ui-muted);overflow-wrap:anywhere}
+.matrix-picker{position:relative;overflow:hidden}
+.matrix-picker:focus-within{outline:3px solid #e8b5a3;outline-offset:2px}
+.matrix-picker input{position:absolute;inset:0;margin:0;opacity:0;cursor:pointer}
+.matrix-feedback{display:flex;align-items:center;gap:12px;background:#f3f6f5;border-radius:6px;padding:9px 11px}
+.matrix-feedback[hidden],.matrix-import [hidden]{display:none}
+.matrix-feedback p{flex:1;margin:0;color:var(--ui-ink)}
+.matrix-feedback[data-state=error]{background:#fff1ee}
+.matrix-feedback[data-state=error] p{color:#a6311e}
+.matrix-feedback[data-state=ready]{background:#edf4ee}
+.platform-legend-settings{margin-top:14px;border:1px solid var(--ui-line);border-radius:8px;padding:12px 15px}
+.platform-legend-settings summary{cursor:pointer;font-weight:600}
+#legendSummary{float:right;font-weight:400;color:var(--ui-muted);font-size:13px}
+.platform-legend-row{margin-top:12px;align-items:flex-end}
+.platform-legend-row label{flex:1}
+#legendStatus{margin:8px 0 0;font-size:13px}
+#legendStatus:empty{display:none}
+@media(max-width:800px){.matrix-template-panel{grid-template-columns:1fr}.matrix-template-preview{width:100%}}
+@media(max-width:440px){.matrix-import{padding:13px}.matrix-feedback{flex-wrap:wrap}.matrix-feedback p{flex-basis:100%}}

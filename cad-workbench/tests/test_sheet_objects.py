@@ -59,6 +59,31 @@ class SheetObjectTests(unittest.TestCase):
         self.assertEqual(idx['owners'], {'F':'A','N':'A'})
 
 
+    def test_legacy_instrument_draws_complementary_inserts_as_one_selection(self):
+        import ezdxf
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        for name in ('TAG_IN1', 'TAG_IN2', 'BUB_TB', 'BOX_TB'):
+            doc.blocks.new(name).add_arc((0, 0), 1, 0, 90)
+
+        def insert(name, x, angle=0, tag=''):
+            entity = msp.add_blockref(name, (x, 0), dxfattribs={'rotation':angle,'xscale':-1})
+            return dict(block(entity.dxf.handle, x, 0, name=name),tag=tag)
+
+        tagged=insert('TAG_IN1',0,tag='LT-1303')
+        bubble=insert('BUB_TB',0)
+        frame=insert('BOX_TB',0)
+        different=insert('BUB_TB',0,angle=90)
+        neighbor=insert('BUB_TB',.01)
+        rows=[tagged,bubble,frame,different,neighbor]
+        index=index_drawing({'items':rows},doc)
+        root=tagged['handle']
+        self.assertEqual(index['owners'],{bubble['handle']:root,frame['handle']:root})
+        self.assertEqual(index['objects'][root]['members'],[root,bubble['handle'],frame['handle']])
+        self.assertNotIn(bubble['handle'],index['objects'])
+        rows.append(insert('TAG_IN2',0,tag='PT-1303'))
+        self.assertEqual(index_drawing({'items':rows},doc)['owners'],{})
+
     def test_exploded_balls_share_only_their_own_geometry(self):
         import ezdxf
         doc = ezdxf.new()

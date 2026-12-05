@@ -23,12 +23,12 @@
 docker compose up -d --wait
 ```
 
-**使用已发布的 3.6.1** 时，在仓库目录运行 `docker compose -f compose.image.yaml up -d --wait`。已有实例若要沿用 `.env` 的 `PID_IMAGE`，使用同一个镜像模式配置文件。只有 Docker 的机器也可直接运行下列命令。公开标签见 [Docker Hub](https://hub.docker.com/r/flb10086/pid-workbench/tags)。
+**使用已发布的 3.7.0** 时，在仓库目录运行 `docker compose -f compose.image.yaml up -d --wait`。已有实例若要沿用 `.env` 的 `PID_IMAGE`，使用同一个镜像模式配置文件。只有 Docker 的机器也可直接运行下列命令。公开标签见 [Docker Hub](https://hub.docker.com/r/flb10086/pid-workbench/tags)。
 
 ```sh
 docker run -d --name pid-workbench --init --restart unless-stopped \
   -p 8765:8765 -v pid-workbench-vault:/vault \
-  flb10086/pid-workbench:3.6.1
+  flb10086/pid-workbench:3.7.0
 ```
 
 打开 <http://localhost:8765>。如果浏览器提示输入安装码，Compose 部署执行 `docker compose exec workbench cat /vault/data/setup-token.txt`，镜像模式沿用 `-f compose.image.yaml`。直接运行的容器执行 `docker exec pid-workbench cat /vault/data/setup-token.txt`。创建管理员后安装码失效。
@@ -41,7 +41,7 @@ Linux 安装 Docker Compose 和 Python 3 后，可以把新实例建在独立目
 
 ```sh
 sh scripts/install-linux.sh --directory /srv/drawing-workbench
-sh scripts/install-linux.sh --directory /srv/drawing-workbench --image flb10086/pid-workbench:3.6.1
+sh scripts/install-linux.sh --directory /srv/drawing-workbench --image flb10086/pid-workbench:3.7.0
 sh scripts/install-linux.sh --directory /srv/drawing-workbench --local-image pid-workbench:offline
 ```
 

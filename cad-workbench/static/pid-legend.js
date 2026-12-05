@@ -142,7 +142,27 @@ const PidLegend = (() => {
   if(conditions[value]){add('工况',String(raw).trim(),conditions[value]);return {title:'原图工况说明',source:'drawing',fields}}
   return null
  }
- function decode(raw,c,platform) {
+ function decode(raw,c,platform,standard) {
+  const selected=standard??(platform==='PRP'?'prp':platform?'old':null);
+  const data=decodeFields(raw,c,selected==='prp'?'PRP':'');
+  if(!selected||!data||data.source===selected||data.source==='drawing'||(selected==='prp'&&data.source==='valve-number'))return data;
+  if(isPlainSize(raw))return {...data,source:'drawing',fields:data.fields.slice(0,1)};
+  return null;
+ }
+ function isPlainSize(raw){return singleSize.test(normalize(raw))}
+ // The numbering table uses different letters from the stamped drawing legend.
+ const connectionTerms={
+  RF:'突面法兰（RF）', FF:'平面法兰（FF）', RTJ:'环连接面法兰（RTJ）',
+  BW:'对焊（BW）', SW:'承插焊（SW）', '螺纹 NPT':'美制管螺纹连接（NPT）',
+  'BW×NPT':'对焊 × 美制管螺纹（BW × NPT）',
+  'RTJ×NPT':'环连接面法兰 × 美制管螺纹（RTJ × NPT）',
+  '加长系列':'加长系列连接', '整体':'整体连接', 'IX槽':'IX 槽连接',
+  '锥形-lok公的':'锥形 Lok 公接头', '熔点（原表写法）':'熔点连接（原表用语）'
+ };
+ function connectionMeaning(value){
+  return connectionTerms[value]||value;
+ }
+ function decodeFields(raw,c,platform) {
   const value=normalize(raw);
   if(invalidInches(value))return null;
   const prp=platform==='PRP',project=prp?c.platforms?.PRP:null;
@@ -154,12 +174,21 @@ const PidLegend = (() => {
   const compact=prp&&project.compact;
   function compactEntry(code,size){
    if(size)add('公称尺寸',size,sizeText(size));
-   add('原图代号',code,'图例未列出该代号的逐位含义');
+   const columns=project.valveNumberFields;
+   const m=columns&&/^([A-Z])([A-Z])(\d{1,2})([A-Z])([A-Z])([A-Z0-9]*)$/.exec(code);
+   add('原图代号',code,m?'海油阀门命名编号对照表':'图例未列出该代号的逐位含义');
+   if(m){
+    ['阀门类型','压力','阀体材料','内件','连接方式'].forEach((name,i)=>{
+     const fieldCode=m[i+1],meaning=columns[name]?.[fieldCode];
+     add(name,fieldCode,name==='连接方式'?connectionMeaning(meaning):meaning);
+    });
+    for(const ch of m[6])add('特征',ch,columns['特征']?.[ch]);
+   }
    const found=compact?.[code];
    if(found?.types?.length)add('同号图形',code,found.types.join('、'));
    const exact=size&&found?.sizes?.[size],group=size&&found?.sizes?(exact||{count:0}):found;
    const scope=exact?size+' 同规格原图示例':size&&found?.sizes?size+' 当前无此规格原图示例':'同号原图示例 · 全部尺寸';
-   return {title:'阀门规格标注',source:'prp',page:1,fields,examples:group?.examples,count:group?.count,scope,observedTypes:found?.types||[],typeExample:found?.typeExample};
+   return {title:'阀门规格标注',source:m?'valve-number':'prp',page:1,fields,examples:group?.examples,count:group?.count,scope,observedTypes:found?.types||[],typeExample:found?.typeExample};
   }
   const sample=project?.sampleConnection;
   if(sample&&(value===sample.code||sample.labels.includes(value))){
@@ -168,7 +197,7 @@ const PidLegend = (() => {
    return {title:'取样接口标注',source:'prp',page:sample.pages[0],pages:sample.pages,
     markKind:value===sample.code?'标注系列':'标注',note:sample.detail,fields};
   }
-  if(compact?.[value])return compactEntry(value);
+  if(compact?.[value]||(project?.valveNumberFields&&/^[BGLCNFTPD][A-Z]\d{1,2}[A-Z]{2}[A-Z0-9]*$/.test(value)))return compactEntry(value);
   if(prp){const note=engineeringNote(raw,value);if(note)return note}
   let m=valve.exec(value);
   if(m){
@@ -329,6 +358,6 @@ const PidLegend = (() => {
   if(invalidInches(text))return false;
   return isSampleLabel(text,platform)||valve.test(text)||pipe.test(text)||modern.test(text)||stateMarks.test(text)||!!engineeringNote(raw,text)||/^(?:\d+(?: \d+\/\d+|\/\d+)?)"(?:\s*[A-Z]{1,3}\d[A-Z0-9]{1,8})?$/.test(text)
  }
- return {decode,selection,isSize:raw=>singleSize.test(normalize(raw))&&!invalidInches(normalize(raw)),isAnnotation,isSampleLabel,normalize,sizeSpecs,symbolMatch,instrumentParameter};
+ return {decode,selection,isSize:raw=>singleSize.test(normalize(raw))&&!invalidInches(normalize(raw)),isAnnotation,isSampleLabel,normalize,sizeSpecs,symbolMatch,instrumentParameter,connectionMeaning};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=PidLegend;

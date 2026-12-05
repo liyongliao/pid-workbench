@@ -9,7 +9,7 @@ from http_codings import compression_weights
 BASE=initialize(data_root());ROOT=BASE.parent
 access=AccessControl(BASE)
 manager=Manager(BASE,recovery=not bool(os.environ.get('PID_VAULT')))
-from site_config import logic_document
+import platform_logic
 def norm(s):return re.sub(r'[^A-Z0-9\u4e00-\u9fff]','',s.upper())
 def shorttag(s):return re.sub(r'^(CEPD?|WHP[A-Z]|WP[A-Z]|PRP)-','',s.upper())
 CATALOG_ROUTES={'/api/catalog','/api/search','/api/related','/api/equipment','/api/prp-review','/api/prp-valves','/api/prp-fittings','/api/prp-specs'}
@@ -140,6 +140,22 @@ class Handler(BaseHTTPRequestHandler):
      mutation(self,u.path,meta)
     receipt=manager.upload(self.rfile,length,meta)
     self.send(receipt,200 if receipt.get('duplicate') else 202);return
+   if u.path=='/api/admin/platform-logic':
+    if self.session['role']!='admin':raise AccessError('仅管理员可导入因果矩阵',403)
+    q=urllib.parse.parse_qs(u.query);platform=q.get('platform',[''])[0];system=q.get('system',[''])[0]
+    if platform not in {r['platform'] for r in manager.catalog}:raise ValueError('未知平台')
+    if not 0<length<=platform_logic.LIMIT:raise ValueError('文件须在 24 MB 以内')
+    raw=self.rfile.read(length)
+    if len(raw)!=length:raise ValueError('文件接收不完整')
+    validate=q.get('validate')==['1']
+    workbook=None
+    if q.get('format')==['xlsx']:
+     from logic_workbook import upload
+     name,canonical=upload(raw,platform,system)
+     workbook=(name,raw)
+     raw=canonical
+    self.send(platform_logic.publish(access.path.parent.parent,platform,system,raw,q.get('revision',[''])[0],
+                                     validate=validate,workbook=workbook));return
    if length<2 or length>1024*1024:raise ValueError('请求内容大小无效')
    data=json.loads(self.rfile.read(length))
    if not isinstance(data,dict):raise ValueError('请求必须为对象')
@@ -229,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
   if path.startswith(('/api/drawing/','/output/','/download/')):
    feature='drawings';available=True
   elif path=='/api/logic':
-   feature='logic';available=has_logic(manager.base)
+   feature='logic';available=has_logic(manager.base) or any(platform_logic.snapshot(root,{r['platform'] for r in manager.catalog}).values())
   else:
    feature='models'
    if path=='/api/nwd/models':return True
@@ -357,15 +373,17 @@ class Handler(BaseHTTPRequestHandler):
    self.send(results);return
   if p=='/api/related':
    tag=q.get('tag',[''])[0];platform=q.get('platform',[''])[0];target=norm(shorttag(tag));matches=[];team=q.get('team',['工艺'])[0]
-   if platform=='PRP':warm(library)
-   for r in library.catalog:
-    if r['platform']!=platform or r.get('team','工艺')!=team:continue
-    for e in library.search_index.equipment_for(r):
-     if norm(shorttag(e['tag']))==target:matches.append(dict(e,drawingId=r['id'],drawingTitle=r['title'],code=r['code']))
+   if q.get('scope')!=['logic']:
+    if platform=='PRP':warm(library)
+    for r in library.catalog:
+     if r['platform']!=platform or r.get('team','工艺')!=team:continue
+     for e in library.search_index.equipment_for(r):
+      if norm(shorttag(e['tag']))==target:matches.append(dict(e,drawingId=r['id'],drawingTitle=r['title'],code=r['code']))
    from site_config import read
-   logic=logic_document(library.base) if read(access.path.parent.parent)['features']['logic']=='auto' else {}
-   causes=[c for c in logic.get('causes',[]) if team=='工艺' and c['platform']==platform and (norm(shorttag(c['tag']))==target or any(norm(shorttag(t))==target for t in re.findall(r'(?:[A-Z]+-)?[A-Z]{1,6}-?\d+[A-Z]?',c['original'])))]
-   effects=[e for e in logic.get('effects',[]) if norm(shorttag(e['tag']))==target] if platform=='CEPD' and team=='工艺' else []
+   root=access.path.parent.parent
+   logic=platform_logic.document(root,library.base,[platform]) if team=='工艺' and target and platform and read(root)['features']['logic']=='auto' else {}
+   causes=[c for c in logic.get('causes',[]) if c.get('signalPlatform',platform)==platform and (norm(shorttag(c['tag']))==target or any(norm(shorttag(t))==target for t in re.findall(r'(?:[A-Z]+-)?[A-Z]{1,6}-?\d+[A-Z]?',c['original'])))]
+   effects=[e for e in logic.get('effects',[]) if e.get('signalPlatform',platform)==platform and norm(shorttag(e['tag']))==target] if team=='工艺' else []
    self.send({'drawings':matches,'causes':causes,'effects':effects});return
  def get(self):
   if not self.feature_access():return
@@ -461,9 +479,42 @@ class Handler(BaseHTTPRequestHandler):
    try:result=find(manager,id,q.get('number',[''])[0])
    except ValueError as err:self.send({'error':str(err)},400);return
    self.send(result);return
+  if p=='/api/logic-source':
+   from site_config import read
+   root=access.path.parent.parent
+   if read(root)['features']['logic']=='off':self.send({'error':'因果逻辑已关闭'},404);return
+   name=q.get('file',[''])[0]
+   if not q.get('platform',[''])[0] or Path(name).name!=name or Path(name).suffix.lower() not in ('.pdf','.xls','.xlsx'):
+    self.send({'error':'原表地址无效'},404);return
+   folder=root/'site/logic-sources'/platform_logic.table_path(root,q.get('platform',[''])[0], 'ESD').parent.name
+   file=folder/name
+   if not file.is_file():self.send({'error':'此原表尚未归档'},404);return
+   pdf=file.suffix.lower()=='.pdf'
+   self.send(file.read_bytes(),ctype='application/pdf' if pdf else 'application/octet-stream',filename=None if pdf else name);return
   if p=='/api/logic':
-   file=BASE/'data/logic.json';st=file.stat()
-   self.cached(('logic',BASE,st.st_mtime_ns,st.st_size),lambda:logic_document(BASE),'application/json; charset=utf-8');return
+   platforms=sorted({r['platform'] for r in catalog} or {'CEPD'})
+   platform=q.get('platform',[''])[0]
+   if platform:platforms=[platform] if platform in platforms else []
+   root=access.path.parent.parent
+   stamps=tuple((k,s,platform_logic.stamp(platform_logic.table_path(root,k,s))) for k in platforms for s in platform_logic.SYSTEMS)
+   self.cached(('logic',BASE,platform_logic.stamp(BASE/'data/logic.json'),stamps),lambda:platform_logic.document(root,BASE,platforms),'application/json; charset=utf-8');return
+  if p in ('/api/admin/logic-csv','/api/admin/logic-xlsx'):
+   if self.session['role']!='admin':self.send({'error':'仅管理员可下载导入表'},403);return
+   platform=q.get('platform',[''])[0];system=q.get('system',['ESD'])[0]
+   if platform not in {row['platform'] for row in catalog} or system not in platform_logic.SYSTEMS:
+    self.send({'error':'请选择有效的平台和系统'},400);return
+   file=platform_logic.table_path(access.path.parent.parent,platform,system)
+   if p.endswith('-xlsx'):
+    from logic_workbook import MIME,download
+    template=q.get('template')==['1']
+    if not template and not file.is_file():self.send({'error':'尚无已导入的矩阵'},404);return
+    try:data=download(platform,system,file.read_bytes() if file.is_file() else None,blank=template)
+    except ValueError as err:self.send({'error':str(err)},400);return
+    self.send(data,ctype=MIME,filename=f'{platform}-{system}-'+('空白因果矩阵.xlsx' if template else '当前因果矩阵.xlsx'));return
+   if q.get('template'):
+    self.send(platform_logic.template(platform,system),ctype='text/csv; charset=utf-8',filename='因果矩阵模板.csv');return
+   if not file.is_file():self.send({'error':'尚无已导入的矩阵'},404);return
+   self.send(file.read_bytes(),ctype='text/csv; charset=utf-8',filename=f'{platform}-{system}.csv');return
   if p=='/api/quality':
    quality=json.loads((BASE/'data/quality.json').read_text(encoding='utf-8'));quality['missingReferences']=[dict(r,drawing=d['id']) for d in catalog for r in d['references'] if not r.get('targets') and not r.get('selfReference')]
    quality['review']=[dict(t,drawing=d['id'],code=d['code']) for d in catalog for t in manager.drawing(d['id'])['translations'] if t['review']]

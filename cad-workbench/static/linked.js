@@ -18,7 +18,7 @@ const Linked=(()=>{
  function sourcePipePanel(item){
   el('prpPipeSource')?.remove();
   if(!item||!needsPipeLinks(item))return;
-  const drawing=draw,table=el('sheetFlowTools')||el('inspectorBody').querySelector('.detail-table');
+  const drawing=draw,table=el('sheetFlowTools')||el('selectionTools')?.querySelector('[data-flow-content]');
   if(!table)return;
   if(pipeLinks&&pipeModule){
    const segment=pipeModule.sourceSegment(pipeLinks,item.handle);
@@ -234,7 +234,7 @@ const Linked=(()=>{
   document.querySelectorAll('button[data-layout]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.layout===mode)));
   requestAnimationFrame(()=>{resizeView();render?.invalidate();if(needsScene)showSource()})
  }
- document.querySelectorAll('button[data-layout]').forEach(b=>b.onclick=()=>{if(CandidateComparison.showing){CandidateComparison.clear(false);renderSelection()}preferredMode=b.dataset.layout;layout(preferredMode)});
+ document.querySelectorAll('button[data-layout]').forEach(b=>b.onclick=()=>{preferredMode=b.dataset.layout;layout(preferredMode)});
  el('modelReset').onclick=()=>{if(graphicsFailed||render?.graphics.lost)retryGraphics();else if(needsScene)showSource();else render?.reset();label('')};
  el('modelFocus').onclick=()=>render?.focus();
  function label(text){el('modelTag').textContent=text;el('modelTag').hidden=!text}
@@ -291,7 +291,6 @@ const Linked=(()=>{
   if(kind!=='阀门'&&!canFind&&!connected&&!record?.offSheet?.length&&!record?.size&&!record?.service&&!record?.number&&!record?.dimensions&&!canBrowse&&!pathStart)return;
   const tools=document.createElement('section');
   tools.id='sheetFlowTools';
-  const title=document.createElement('div');title.className='section-title';title.textContent='本图流程与模型';tools.append(title);
   const actions=document.createElement('div');actions.className='sheet-flow-actions';tools.append(actions);
   const button=(text,action)=>{
    const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action;actions.append(b);return b
@@ -410,8 +409,7 @@ const Linked=(()=>{
    }
   }
   if(!actions.childElementCount&&!specs.length&&!canFind)return;
-  const table=el('inspectorBody').querySelector('.detail-table');
-  if(table)table.before(tools)
+  el('selectionTools')?.querySelector('[data-flow-content]')?.append(tools)
  }
  function select(item){
   if(traceHandle!==item?.handle)traceHandle=null;
@@ -443,7 +441,9 @@ const Linked=(()=>{
    }
    el('modelFocus').disabled=!shown;
    if(shown&&focusRequest){render.focus();focusRequest=null}
-   flowTools(item,selection,o,trace,path);sourcePipePanel(item);
+   if(el('selectionTools')?.open){
+    flowTools(item,selection,o,trace,path);sourcePipePanel(item)
+   }
    if(marked){
     const members=marked.flatMap(key=>[key,...(objects.get(key)?.outline||[]),...(objects.get(key)?.tap?.evidence||[])]);
     for(const h of new Set(members))for(const p of paths.get(h)||[]){p.classList.add('linked-highlight');drawingMarkers.push(p)}

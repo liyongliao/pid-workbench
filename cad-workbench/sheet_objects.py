@@ -16,7 +16,7 @@ from loose_symbols import circle_members, instrument_outline
 from management import write_json
 from prp_annotations import field_role,legend_notes
 
-VERSION = 17
+VERSION = 18
 SIZE = r'(?:\d+(?: \d+/\d+|/\d+)?)["″＂”]'
 VALVE_MARK = re.compile(rf'(?:{SIZE}\s*(?:[A-Z]{{1,3}}\d[A-Z0-9]{{1,8}}|[A-Z]\d+[A-Z]?-\d+[A-Z]+)?|FB|RB)', re.I)
 FUNCTION = re.compile(r'(?:P[DIRTGSAC]+|T[IRESTCA]+|F[ITCSQAE]+|L[ITGACS]+|PCV|FCV|LCV|TCV|HS|XL|XA|UA|TW|FE|RO|FAL|FAH)(?:[- ]?\d{2,6}[A-Z]?)?', re.I)
@@ -92,6 +92,7 @@ def endpoint_labels(document,meta,objects,valves,compact_types):
 
 def index_drawing(data, document=None, compact_types=None):
     objects, labels, rings, leaders = {}, [], [], []
+    split_instruments = defaultdict(list)
     shapes, outlines, owner, conflicts = {}, {}, {}, set()
     additional={};fittings={};gates={};untagged_gates=set();circle_blocks=set();marked_circles=set()
     excluded = {ref['handle'] for ref in data.get('references', [])}
@@ -126,6 +127,10 @@ def index_drawing(data, document=None, compact_types=None):
         text = ' '.join(item.get('texts', [])).strip()
         if entity == 'INSERT' and item.get('box'):
             keys = {a['key'] for a in item.get('attributes', [])}
+            if (cad is not None and cad.dxftype() == 'INSERT' and cad.mcount == 1
+                    and block.upper() in ('TAG_IN1','TAG_IN2','BUB_TB','BOX_TB') and visible_layer(document,cad)):
+                placement = tuple(round(v,8) for v in cad.matrix44())
+                split_instruments[placement].append((handle, block.upper(), item.get('tag'), text))
             if block not in shapes:
                 definition = document.blocks.get(block) if document is not None else None
                 shapes[block] = symbol_type(definition)
@@ -217,6 +222,20 @@ def index_drawing(data, document=None, compact_types=None):
         for label, text, *_ in inside:
             attach(handle, label)
             objects[handle]['labels'].append(dict(handle=label,text=text))
+    # Legacy symbols put the tag, remaining circle arcs and optional box in
+    # separate inserts with the same transform. Keep the tag as the selectable object.
+    for group in split_instruments.values():
+        tagged = [h for h,name,tag,_ in group if name in ('TAG_IN1','TAG_IN2') and tag
+                  and h not in owner and objects.get(h,{}).get('kind') == '仪表']
+        if len(tagged) != 1:
+            continue
+        for outline_name in ('BUB_TB','BOX_TB'):
+            members = [h for h,name,tag,text in group
+                       if name == outline_name and not tag and not text and h not in owner]
+            if len(members) == 1:
+                member = members[0]
+                attach(tagged[0],member)
+                objects.pop(member,None)
     valves = [(i['handle'], i['box']) for i in data['items'] if objects.get(i['handle'], {}).get('kind')=='阀门']
     if document is not None:
         instruments = {h for h,o in objects.items() if o['kind']=='仪表'}

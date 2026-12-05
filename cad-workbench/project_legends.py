@@ -3,7 +3,7 @@ import os
 import re
 import json
 
-BOOKS = {'old.pdf', 'new.pdf', 'manual.pdf', 'prp.pdf'}
+BOOKS = {'old.pdf', 'new.pdf', 'manual.pdf', 'prp.pdf', 'valve-number.pdf'}
 ASSETS = {'catalog.json': 'application/json', 'valves.png': 'image/png'}
 
 

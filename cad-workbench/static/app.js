@@ -22,69 +22,6 @@ function modal(title,html){$('#dialog').classList.remove('attributes-dialog');(d
 function markLinks(id,marks){
  return marks.map(m=>`<button class="drawing-mark" data-open="${esc(id)}" data-handle="${esc(m.handle)}"${m.entity==='INSERT'?' data-cad-block':''} title="${esc(m.kind+' · CAD '+m.handle)}"><strong>${esc(m.text)}</strong><small>${esc(m.kind)} · ${esc(m.handle)} ↗</small></button>`).join('');
 }
-// Query the active revision when a reader expands the legend's matching locations.
-document.addEventListener('toggle',async event=>{
- const section=event.target;
- if(!section.matches?.('details[data-find-valve-mark]')||!section.open)return;
- const body=section.querySelector('[data-occurrences]');
- const version=JSON.stringify([libraryUpdates.version,S.capabilities?.legendRevision]);
- if(body.dataset.revision===version||body.getAttribute('aria-busy')==='true')return;
- body.setAttribute('aria-busy','true');
- body.textContent='正在查询当前图册…';
- const raw=section.dataset.findValveMark;
- const literal=section.dataset.markKind==='原文';
- const query=new URLSearchParams({q:literal?raw:PidLegend.normalize(raw),platform:'PRP'});
- if(literal)query.set('kind','printedMark');
- try{
-  const isSpec=section.dataset.markKind==='规格';
-  const [response,locations]=await Promise.all([api('/api/search?'+query),isSpec?LegendInstances.atlas().catch(()=>null):null]);
-  if(!body.isConnected)return;
-  const isTag=section.dataset.markKind==='位号';
-  const key=text=>PidLegend.normalize(text).replace(/^PRP[- ](?=[A-Z])/,'').replace(/\s*["″]\s*/g,'"');
-  const tagKey=text=>key(text).replace(/[- ]/g,'');
-  const needle=key(raw);
-  const parameter=section.dataset.markKind==='仪表参数'&&PidLegend.instrumentParameter(raw)?.key;
-  const groups=new Map();
-  function add(drawing,mark){
-   let group=groups.get(drawing.id);
-   if(!group){group={drawing,marks:new Map()};groups.set(drawing.id,group)}
-   if(!group.marks.has(mark.handle))group.marks.set(mark.handle,mark);
-  }
-  for(const drawing of response.drawings){
-   for(const mark of drawing.marks||[]){
-    const value=key(mark.text);
-    const series=section.dataset.markKind==='标注系列'&&needle==='SC'&&PidLegend.isSampleLabel(value,'PRP');
-    if(literal||series||section.dataset.markKind==='尺寸'||(parameter?PidLegend.instrumentParameter(mark.text)?.key===parameter:
-       isTag?tagKey(value)===tagKey(needle):value===needle||(!needle.includes('"')&&value.split('"')[1]===needle))){
-     add(drawing,isSpec?LegendInstances.specMark(drawing.id,mark,locations):mark);
-    }
-   }
-  }
-  if(isTag){
-   const sheets=new Map(S.catalog.map(d=>[d.id,d]));
-   for(const record of response.equipment){
-    const drawing=sheets.get(record.drawingId);
-    if(drawing&&tagKey(record.tag)===tagKey(needle)){
-     add(drawing,{text:record.tag,handle:record.handle,kind:record.occurrence||record.name});
-    }
-   }
-  }
-  const rows=[...groups.values()].sort((a,b)=>Number(b.drawing.id===S.drawing?.id)-Number(a.drawing.id===S.drawing?.id)||a.drawing.code.localeCompare(b.drawing.code));
-  const count=rows.reduce((total,g)=>total+g.marks.size,0);
-  const clipped=isTag&&response.equipmentTotal>response.equipment.length;
-  body.innerHTML='<p class="legend-count">'+(count?rows.length+' 张图纸 · '+count+' 处原图位置':'当前 PRP 图册未找到完全相同的'+esc(section.dataset.markKind))+(clipped?' · 文字清单仅含前 '+response.equipment.length+' 条结果':'')+'</p>'+
-   (literal&&count?'<p class="legend-association">按整条文字匹配，忽略大小写与连续空白。点击位置可核对该处的 CAD 归属。</p>':'')+
-   rows.map(({drawing,marks},i)=>'<details class="legend-sheet"'+(i===0?' open':'')+'><summary>'+esc(drawing.code)+' · '+esc(drawing.title)+' <small>'+marks.size+' 处</small></summary><div class="legend-examples">'+markLinks(drawing.id,[...marks.values()])+'</div></details>').join('');
-  body.dataset.revision=version;
- }catch(error){
-  if(!body.isConnected)return;
-  body.textContent='读取失败 · '+error.message+' ';
-  const retry=document.createElement('button');
-  retry.type='button';retry.textContent='重试';
-  retry.onclick=()=>{section.open=false;requestAnimationFrame(()=>{section.open=true})};
-  body.append(retry);
- }finally{body.removeAttribute('aria-busy')}
-},true);
 function useCatalog(rows){
  S.catalog=rows;S.drawingsById=new Map(rows.map(r=>[r.id,r]));
  const groups=new Map();
@@ -182,7 +119,7 @@ function setTab(tab,typing=false){
   if(tab!=='drawings'&&readerIntent?.kind==='drawing'){
    ++S.loadVersion;readerIntent=null;readerNotice();
   }
-  CandidateComparison.clear();$('#inspector').hidePopover()
+  $('#inspector').hidePopover()
  }
  S.tab=tab;
  $('#directoryToggle').textContent=tab==='equipment'?'查找设备':'目录';
@@ -214,15 +151,15 @@ function setTab(tab,typing=false){
    $('#tableView').innerHTML='<p class="muted">正在检索设备…</p>';
    if(!typing)search()
   }else renderEquipment()
- }else if(tab==='logic')renderLogic();
+ }else if(tab==='logic')renderLogic(true);
  else if(tab==='management')renderManagement();
 }
 let readerEntry=null,readerIntent=null,rollbackKey=null;
 const recentViews=new Map();
 function currentReader(){
  if(!readerEntry||S.drawing?.id!==readerEntry.id)return null;
- return {...readerEntry,mode:S.mode,view:CandidateComparison.originalView||SheetNavigation.snapshot(S.view,S.fit),
-  handle:S.selected?(S.clickedHandle||S.selected.handle):null,sourceBlock:!!(S.selected&&S.sourceBlock),details:CandidateComparison.showing||$('#inspector').matches(':popover-open')};
+ return {...readerEntry,mode:S.mode,view:SheetNavigation.snapshot(S.view,S.fit),
+  handle:S.selected?(S.clickedHandle||S.selected.handle):null,sourceBlock:!!(S.selected&&S.sourceBlock),details:$('#inspector').matches(':popover-open')};
 }
 function keepView(entry){
  if(!entry)return;
@@ -268,7 +205,7 @@ async function loadDrawing(id,handle=null,remember=true,restore=null,sourceBlock
   if(S.capabilities?.enabled.drawings===false){readerNotice();return false}
   if(intent.cache!==drawingMemory)return loadDrawing(id,handle,remember,restore,sourceBlock,mode);
   const from=currentReader();keepView(from);
-  CandidateComparison.clear();$('#inspector').hidePopover();Linked.loading();
+  $('#inspector').hidePopover();Linked.loading();
   S.selected=null;S.clickedHandle=null;S.sourceBlock=false;
   S.drawing=data;S.mode=mode;setDrawingControls(true);setTab('drawings');installDrawingSvg(svg,false);
   S.preferences?.opened(id);updateFavoriteButton();updateList(S.query?(S.matchedDrawings||[]):S.catalog);
@@ -363,6 +300,22 @@ async function readDrawingSvg(data,mode){
  }
  return svg;
 }
+function markPrpValveOutlines(){
+ if(S.drawing.platform!=='PRP')return;
+ const objects=S.drawing.objectIndex?.objects||{};
+ for(const [handle,object] of Object.entries(objects)){
+  if(object.kind!=='阀门')continue;
+  const outlines=S.itemsByHandle.get(handle)?.entity==='CIRCLE'?object.members:[handle];
+  for(const member of outlines){
+   for(const path of S.pathsByHandle.get(member)||[]){
+    const width=Number.parseFloat(path.style.strokeWidth);
+    if(path.style.stroke==='none'||path.style.fill!=='none'||!(width>0))continue;
+    path.style.setProperty('--cad-valve-width',width+'px');
+    path.classList.add('prp-valve-outline');
+   }
+  }
+ }
+}
 function installDrawingSvg(inner,keepView){
  $('#scene').replaceChildren(inner);inner.setAttribute('width',S.drawing.viewBox[2]);inner.setAttribute('height',S.drawing.viewBox[3]);
  $('#emptyCanvas').hidden=true;$('#modeLabel').textContent=S.mode==='chinese'?'中文图纸':'原始标注';
@@ -395,6 +348,7 @@ function installDrawingSvg(inner,keepView){
   $('#hitAreas').replaceChildren(fragment);
  }else{
   renderHitAreas();
+  markPrpValveOutlines();
   // Native exports have fixed path geometry. Other SVGs may depend on fonts,
   // external references or animation and need fresh measurements on each mount.
   if(asset&&!inner.querySelector(':not(svg,defs,style,rect,g,path),[transform],[style*="transform"],[style*="d:"]')&&
@@ -405,7 +359,16 @@ function installDrawingSvg(inner,keepView){
  }
  Linked.bind(S.drawing,S.pathsByHandle);renderSelection();
 }
-function setView(v){S.view=v;$('#viewport').setAttribute('viewBox',v.join(' '));$('#zoomValue').textContent=Math.round(S.fit[2]/v[2]*100)+'%';CandidateComparison.rescale(v)}
+function setView(v){
+ S.view=v;
+ const viewport=$('#viewport');
+ viewport.setAttribute('viewBox',v.join(' '));
+ if(S.drawing?.platform==='PRP'&&viewport.clientWidth&&viewport.clientHeight){
+  const unitsPerPixel=Math.max(v[2]/viewport.clientWidth,v[3]/viewport.clientHeight);
+  viewport.style.setProperty('--cad-valve-max-width',1.4*unitsPerPixel+'px');
+ }
+ $('#zoomValue').textContent=Math.round(S.fit[2]/v[2]*100)+'%';
+}
 function fitBounds(){const rect=$('#canvas').getBoundingClientRect(),ratio=rect.width/Math.max(rect.height,1),[sx,sy,w,h]=S.sheetFrame||S.drawing.viewBox;let vw=w*1.055,vh=vw/ratio;if(vh<h*1.08){vh=h*1.08;vw=vh*ratio}return [sx+(w-vw)/2,sy+(h-vh)/2,vw,vh]}
 function fitView(){if(!S.drawing||!$('#canvas').clientWidth||!$('#canvas').clientHeight)return;S.fit=fitBounds();setView([...S.fit]);S.canvasSize=[$('#canvas').clientWidth,$('#canvas').clientHeight];}
 function resizeView(){
@@ -430,19 +393,124 @@ function locate(it=S.selected){
  if(view){setView(view);renderSelection()}
 }
 function renderSelection(){Linked.select(S.selected);const ns='http://www.w3.org/2000/svg';$('#selection').innerHTML='';const items=S.hotspots?new Set(S.hotspotHandles):new Set();
- if(S.selected&&!CandidateComparison.showing)items.add(S.selected.handle);
+ if(S.selected)items.add(S.selected.handle);
  for(const handle of items){
   const it=S.itemsByHandle?.get(handle);if(!it)continue;
   const sel=handle===S.selected?.handle,b=S.objectBounds?.get(handle)||it.bounds,p=it.position;if(!b&&!p)continue;
-  const r=document.createElementNS(ns,'rect');const sheetWidth=(S.sheetFrame||S.drawing.viewBox)[2],padding=b?Math.max(sheetWidth*.0005,Math.min(sheetWidth*.004,Math.max(b[2],b[3])*.25)):sheetWidth*.004;let [x,y,w,h]=b&&b[2]<S.drawing.viewBox[2]*.8?b:[p[0]-padding,p[1]-padding,padding*2,padding*2];r.setAttribute('x',x-padding);r.setAttribute('y',y-padding);r.setAttribute('width',w+padding*2);r.setAttribute('height',h+padding*2);r.dataset.object=handle;r.setAttribute('rx',padding*.4);r.setAttribute('fill',sel?'#d85a3112':'#d85a3108');r.setAttribute('stroke',sel?'#d85a31':'#c69779');r.setAttribute('stroke-width',sel?'2':'1');r.setAttribute('vector-effect','non-scaling-stroke');r.setAttribute('pointer-events','none');$('#selection').append(r)}CandidateComparison.render()}
-function renderDrawingInfo(){resetBlockPanel();if(!S.drawing)return;if(typeof updateAttributeButton==='function')updateAttributeButton();const d=S.drawing;$('#inspectorHeading').textContent='图纸信息';$('#inspectorBody').innerHTML=`<div class="object-tag" style="font-size:21px">${esc(shortCode(d.code))}</div><div class="object-name">${esc(d.title)}</div><span class="badge neutral">CAD 原始图元</span><dl class="detail-table">${row('所属平台',d.platform)}${row('设备位号',d.equipment.length+' 处')}${row('图元数量',d.items.length.toLocaleString())}${row('中文替换',d.translations.length+' 处标注')}</dl><div class="section-title">图纸关联</div>${refCards(d.references)}${S.linkContext?.targets.includes(d.id)&&S.linkContext.targets.length>1?'<div class="section-title">同号版本／关联分图</div>'+S.linkContext.targets.filter(id=>id!==d.id).map(id=>{const x=S.catalog.find(c=>c.id===id);return `<button class="link-card" data-open="${id}"><span>${esc(x.code)}<small>${esc(x.title)}</small></span><b>↗</b></button>`}).join(''):''}${d.translations.some(t=>t.review)?'<button class="link-card" data-quality="'+d.id+'"><span>原始记录核对项<small>查看编码或术语需核对的位置</small></span><b>→</b></button>':''}<div class="section-title">阅读方式</div><p class="muted">点击阀门、仪表或设备位号查看原始属性。点击图中关联图号跳转；拖动平移，滚轮缩放。</p><details><summary>源文件与处理记录</summary><pre>${esc(d.source)}\n图元句柄保持关联\nCAD审计：${d.audit.unavailable?'布局审计工具兼容问题，已另做图元完整性校验':d.audit.errors+' 项错误、'+d.audit.fixes+' 项规范化建议' }\n外部参照：${esc(d.xref.join('、')||'无')}</pre></details>`;$('#locate').disabled=true;}
+  const r=document.createElementNS(ns,'rect');const sheetWidth=(S.sheetFrame||S.drawing.viewBox)[2],padding=b?Math.max(sheetWidth*.0005,Math.min(sheetWidth*.004,Math.max(b[2],b[3])*.25)):sheetWidth*.004;let [x,y,w,h]=b&&b[2]<S.drawing.viewBox[2]*.8?b:[p[0]-padding,p[1]-padding,padding*2,padding*2];r.setAttribute('x',x-padding);r.setAttribute('y',y-padding);r.setAttribute('width',w+padding*2);r.setAttribute('height',h+padding*2);r.dataset.object=handle;r.setAttribute('rx',padding*.4);r.setAttribute('fill',sel?'#d85a3112':'#d85a3108');r.setAttribute('stroke',sel?'#d85a31':'#c69779');r.setAttribute('stroke-width',sel?'2':'1');r.setAttribute('vector-effect','non-scaling-stroke');r.setAttribute('pointer-events','none');$('#selection').append(r)}}
+function renderDrawingInfo(){resetBlockPanel();if(!S.drawing)return;if(typeof updateAttributeButton==='function')updateAttributeButton();updateReferenceButton();const d=S.drawing;$('#inspectorHeading').textContent='图纸信息';$('#inspectorBody').innerHTML=`<div class="object-tag" style="font-size:21px">${esc(shortCode(d.code))}</div><div class="object-name">${esc(d.title)}</div><span class="badge neutral">CAD 原始图元</span><dl class="detail-table">${row('所属平台',d.platform)}${row('设备位号',d.equipment.length+' 处')}${row('图元数量',d.items.length.toLocaleString())}${row('中文替换',d.translations.length+' 处标注')}</dl><div class="section-title">图纸关联</div>${refCards(d.references)}${S.linkContext?.targets.includes(d.id)&&S.linkContext.targets.length>1?'<div class="section-title">同号版本／关联分图</div>'+S.linkContext.targets.filter(id=>id!==d.id).map(id=>{const x=S.catalog.find(c=>c.id===id);return `<button class="link-card" data-open="${id}"><span>${esc(x.code)}<small>${esc(x.title)}</small></span><b>↗</b></button>`}).join(''):''}${d.translations.some(t=>t.review)?'<button class="link-card" data-quality="'+d.id+'"><span>原始记录核对项<small>查看编码或术语需核对的位置</small></span><b>→</b></button>':''}<div class="section-title">阅读方式</div><p class="muted">点击阀门、仪表或设备位号查看原始属性。点击图中关联图号跳转；拖动平移，滚轮缩放。</p><details><summary>源文件与处理记录</summary><pre>${esc(d.source)}\n图元句柄保持关联\nCAD审计：${d.audit.unavailable?'布局审计工具兼容问题，已另做图元完整性校验':d.audit.errors+' 项错误、'+d.audit.fixes+' 项规范化建议' }\n外部参照：${esc(d.xref.join('、')||'无')}</pre></details>`;$('#locate').disabled=true;}
 function drawingReferences(handle){
- const label=S.drawing.objectIndex?.objects?.[handle]?.referenceHandle;
- return S.drawing.references.filter(ref=>ref.handle===handle||ref.handle===label)
+ const owner=Linked.owner(handle);
+ const label=S.drawing.objectIndex?.objects?.[owner]?.referenceHandle;
+ return S.drawing.references.filter(ref=>ref.handle===handle||ref.handle===owner||ref.handle===label);
 }
-function refCards(refs){const unique=[...new Map(refs.filter(r=>!r.selfReference).map(r=>[r.handle+'|'+r.code,r])).values()];return unique.length?unique.map(r=>`<button class="link-card" data-refcode="${esc(r.code)}" data-refhandle="${esc(r.handle)}"><span>${esc(r.code)}<small>${r.targets?.length?esc(r.resolution||'查看关联图纸'):'目录内未找到对应 CAD'}</small></span><b>${r.targets?.length?'↗':'—'}</b></button>`).join(''):'<p class="muted">原图未包含可识别的跨图图号。</p>'}
-async function selectItem(clicked,focus=false,detailsOpen=true,sourceBlock=false){sourceBlock=sourceBlock&&S.itemsByHandle?.get(clicked)?.entity==='INSERT';const handle=sourceBlock?clicked:Linked.owner(clicked);const it=S.itemsByHandle?.get(handle);if(!it)return;CandidateComparison.clear();if(!it.bounds){const boxes=(S.pathsByHandle.get(handle)||[]).map(p=>p.getBBox());if(boxes.length){const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y)),w=Math.max(...boxes.map(b=>b.x+b.width))-x,h=Math.max(...boxes.map(b=>b.y+b.height))-y;it.bounds=[x,y,w,h];it.position=[x+w/2,y+h/2]}}resetBlockPanel();S.selected=it;S.clickedHandle=clicked;S.sourceBlock=sourceBlock;if(typeof updateAttributeButton==='function')updateAttributeButton();if(detailsOpen)openInspector();const record=S.drawing.objectIndex?.objects?.[handle],linked=sourceBlock&&!record?null:Linked.object(handle),legend=PidLegend.selection(it,linked,record,clicked,S.drawing.platform);if(legend){legend.ambiguous=S.drawing.objectIndex?.ambiguous?.includes(clicked);legend.candidates=S.drawing.objectIndex?.candidates?.[clicked]}const annotation=['原图标注','仪表参数标注'].includes(legend?.kind);$('#inspectorHeading').textContent=annotation?'标注详情':linked?linked.kind+'详情':it.tag?'设备详情':'图元详情';const emptyInsert=sourceBlock&&!it.bounds&&!S.pathsByHandle?.get(handle)?.length;$('#locate').disabled=emptyInsert;const refs=drawingReferences(handle);const block=S.drawing.platform==='PRP'&&it.entity==='INSERT'&&it.block&&!it.block.startsWith('*')?it.block:null;$('#inspectorBody').innerHTML=`<div class="object-tag">${esc((annotation?legend.tags[0]:null)||linked?.label||it.tag||'图元 '+handle)}</div><div class="object-name">${esc(legend?.kind||linked?.description||it.name)}</div><span class="badge">${esc(legend?.kind||(it.tag?'设备／仪表':'CAD 图元'))}</span>${block?'<p><button type="button" class="details-link" data-query-cad-block="'+esc(block)+'">查同名 CAD 块 · '+esc(block)+'</button></p>':''}${emptyInsert?'<p>该 CAD 块在本图没有可见几何，原始插入点：'+esc(it.xy?.join('，')||'未记录')+'。</p>':''}<section class="legend-detail" id="selectedLegend"></section><dl class="detail-table">${row('所在图纸',shortCode(S.drawing.code))}${row('数据来源',it.entity==='INSERT'?'CAD 属性块':'CAD 原始图元')}${row('图层',it.layer)}${record?record.labels.map(l=>row('图纸标注',l.text)).join(''):row('图元句柄',it.handle)}${it.attributes.filter(a=>a.value&&a.value!=='-').map(a=>row(a.label,a.value)).join('')}</dl>${refs.length?'<div class="section-title">流程关联</div>'+refCards(refs):''}<div id="relatedContent"></div>${it.texts.length?'<div class="section-title">图内标注</div>'+it.texts.map(t=>{const x=S.drawing.texts.find(x=>x.handle===handle&&x.text===t);return `<div class="text-note">${esc(x?.zh||t)}</div>`}).join(''):''}<details><summary>CAD 属性记录</summary><pre>${esc(JSON.stringify({block:it.block,handle:it.handle,layer:it.layer,归属依据:record?.evidence,成员句柄:record?.members,attributes:it.attributes.map(a=>({[a.key]:{当前值:a.value,源图值:'sourceOriginal'in a?a.sourceOriginal:a.original}})),texts:it.texts},null,2))}</pre></details>`;LegendPanel.detail($('#selectedLegend'),legend,it);renderSelection();if(focus&&!emptyInsert)locate(it);$('#status').textContent=`图元 ${it.handle} · 图层 ${it.layer} · ${it.tag||it.name}`;const tag=record?.tag||it.tag;if(tag){const id=S.drawing.id;const related=await api(`/api/related?tag=${encodeURIComponent(tag)}&platform=${encodeURIComponent(S.drawing.platform)}&team=${encodeURIComponent(S.drawing.team||'工艺')}`);const causes=related.causes.length?CauseMatrix.related((await ensureLogic()).causes,related.causes,tag,S.drawing.platform):[];const host=$('#relatedContent');if(!host||S.drawing.id!==id||S.selected?.handle!==handle)return;host.innerHTML=`<div class="section-title">出现位置 · ${related.drawings.length}</div>${related.drawings.map(e=>`<button class="link-card" data-open="${e.drawingId}" data-handle="${e.handle}"><span>${esc(shortCode(e.code))}<small>${esc([e.occurrence,e.drawingTitle].filter(Boolean).join(' · '))}</small></span><b>↗</b></button>`).join('')}${(S.drawing.team||'工艺')==='工艺'?'<div class="section-title">因果联锁</div>':''}${causes.length?causes.map(c=>`<button class="link-card" data-cause="${c.id}"><span>${esc(CauseMatrix.signalName(c))}<small>${c.name&&c.name!==CauseMatrix.signalName(c)?esc(c.name)+' · ':''}${esc(c.cell)} · ${c.count} 项动作</small></span><b>→</b></button>`).join(''):''}${related.effects.length?related.effects.map(e=>`<button class="link-card" data-effect="${e.id}"><span>${esc(e.name)}<small>作为联锁输出 · CEPD!${e.cell}</small></span><b>→</b></button>`).join(''):''}${(S.drawing.team||'工艺')==='工艺'&&!causes.length&&!related.effects.length?'<p class="muted">因果表中未找到该平台、该位号的精确记录。</p>':''}`;}}
-function openReference(code,handle=null){const ref=S.drawing.references.find(r=>r.code===code&&(!handle||r.handle===handle));if(!ref)return;const targets=ref.targets||[];if(ref.preferredTarget||targets.length===1){S.linkContext={code,targets};loadDrawing(ref.preferredTarget||targets[0]);return}if(ref.selfReference&&!targets.length){toast('这是当前图纸的图号');return}if(!targets.length){toast('原图引用 '+code+'，目录内缺少对应 CAD 源图');return}modal('选择关联图纸',targets.map(id=>{const d=S.catalog.find(r=>r.id===id);return `<button class="link-card" data-open="${id}">${esc(d.team||'工艺')} · ${esc(d.platform)} · ${esc(d.title)} · ${esc(d.code)}</button>`}).join(''));}
+function refCards(refs,editable=S.editing&&canEditDrawing()){
+ const unique=[...new Map(refs.filter(r=>!r.selfReference).map(r=>[r.handle+'|'+r.code,r])).values()];
+ if(!unique.length)return '<p class="muted">原图未包含可识别的跨图图号。</p>';
+ return unique.map(r=>{
+  const button=`<button class="link-card" data-refcode="${esc(r.code)}" data-refhandle="${esc(r.handle)}"><span>${esc(r.code)}<small>${r.targets?.length?esc(r.resolution||'查看关联图纸'):'目录内未找到对应 CAD'}</small></span><b>${r.targets?.length?'↗':'—'}</b></button>`;
+  const edit=editable?`<button type="button" class="edit-reference-small" data-edit-reference="${esc(S.drawing.id)}" data-ref-handle="${esc(r.handle)}" data-ref-code="${esc(r.code)}">编辑此处关联</button>`:'';
+  return button+edit;
+ }).join('');
+}
+async function selectItem(clicked,focus=false,detailsOpen=true,sourceBlock=false){
+ sourceBlock=sourceBlock&&S.itemsByHandle?.get(clicked)?.entity==='INSERT';
+ const handle=sourceBlock?clicked:Linked.owner(clicked);
+ const it=S.itemsByHandle?.get(handle);if(!it)return;
+ if(!it.bounds){
+  const boxes=(S.pathsByHandle.get(handle)||[]).map(p=>p.getBBox());
+  if(boxes.length){
+   const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y));
+   const w=Math.max(...boxes.map(b=>b.x+b.width))-x,h=Math.max(...boxes.map(b=>b.y+b.height))-y;
+   it.bounds=[x,y,w,h];it.position=[x+w/2,y+h/2];
+  }
+ }
+ resetBlockPanel();S.selected=it;S.clickedHandle=clicked;S.sourceBlock=sourceBlock;
+ if(typeof updateAttributeButton==='function')updateAttributeButton();
+ if(detailsOpen)openInspector();
+ const record=S.drawing.objectIndex?.objects?.[handle],linked=sourceBlock&&!record?null:Linked.object(handle),legend=PidLegend.selection(it,linked,record,clicked,S.drawing.platform);
+ const kind=record?.kind||linked?.kind||legend?.kind||(it.tag?'设备':'图元');
+ const annotation=['TEXT','MTEXT'].includes(it.entity)&&!it.tag;
+ const translated=annotation?S.drawing.texts.find(t=>t.handle===it.handle)?.zh:null;
+ const header=record?.tag||it.tag||legend?.focus||legend?.tags?.[0]||translated||it.texts[0]||linked?.label||it.name||kind;
+ const caption=annotation?'标注':kind;
+ $('#inspectorHeading').textContent=header===caption?'详情':caption+'详情';
+ const ignored=new Set([header,kind,caption,'设备／仪表','图元',...(legend?.tags||[]),...(legend?.marks||[])]);
+ const description=[linked?.description,it.name].find(name=>name&&!ignored.has(name)&&name!==legend?.kind&&!/^CAD\s*(?:图元|属性块|符号)$/i.test(name));
+ if(description)ignored.add(description);
+ const displayTag=record?.tag||it.tag;
+ const tagFields=new Set();
+ if(kind==='仪表'&&displayTag){
+  const values=new Map(it.attributes.map(a=>[a.key,a.value]));
+  for(const [fn,number] of [['IN_TAG','IN_NUM'],['FNC','LOOP'],['FUNC','LOOP']]){
+   if(values.get(fn)&&values.get(number)&&PidLegend.normalize(displayTag)===PidLegend.normalize(values.get(fn)+'-'+values.get(number))){
+    tagFields.add(fn);tagFields.add(number);
+   }
+  }
+ }
+ const attributes=it.attributes.filter(a=>{
+  const value=String(a.value??'').trim();
+  return value&&value!=='-'&&!ignored.has(value)&&!tagFields.has(a.key);
+ });
+ const refs=drawingReferences(clicked).filter(r=>!r.selfReference);
+ updateReferenceButton(refs);
+ const emptyInsert=sourceBlock&&!it.bounds&&!S.pathsByHandle?.get(handle)?.length;
+ $('#locate').disabled=emptyInsert;
+ const modelTools=S.editing||$('#linkedViews').dataset.layout==='model';
+ const toolLabel=modelTools?'流程与模型工具':['管线','管线标注'].includes(kind)?'管线工具':'';
+ $('#inspectorBody').innerHTML=`<div class="object-tag">${esc(header)}</div>
+  ${description?'<div class="object-name">'+esc(description)+'</div>':''}
+  ${emptyInsert?'<p>该块没有可见几何。插入点 '+esc(it.xy?.join('，')||'未记录')+'。</p>':''}
+  <section class="legend-detail" id="selectedLegend"></section>
+  ${attributes.length?'<dl class="detail-table">'+attributes.map(a=>row(a.label,a.value)).join('')+'</dl>':''}
+  ${refs.length?'<div class="section-title">流程关联</div>'+refCards(refs,canEditDrawing()):''}
+  <div id="relatedContent"></div>
+  ${toolLabel?'<details id="selectionTools"><summary>'+toolLabel+'</summary><div data-flow-content></div></details>':''}`;
+ LegendPanel.detail($('#selectedLegend'),legend);
+ const toolPanel=$('#selectionTools');
+ if(toolPanel)toolPanel.ontoggle=()=>{if(toolPanel.open&&S.selected===it)Linked.select(it)};
+ renderSelection();if(focus&&!emptyInsert)locate(it);
+ $('#status').textContent=`图元 ${it.handle} · 图层 ${it.layer} · ${it.tag||it.name}`;
+ const tag=record?.tag||it.tag;
+ if(!tag||!S.capabilities?.enabled.logic||(S.drawing.team||'工艺')!=='工艺')return;
+ // Valve material specifications are not instrument tags in the cause/effect matrix.
+ if(legend&&PidLegend.isAnnotation(tag,S.drawing.platform))return;
+ const host=$('#relatedContent'),platform=S.drawing.platform;
+ const query=new URLSearchParams({tag,platform,team:'工艺',scope:'logic'});
+ const related=await api('/api/related?'+query);
+ if(!host.isConnected)return;
+ const causes=related.causes.length?CauseMatrix.related((await ensureLogic(platform)).causes,related.causes,tag,platform):[];
+ if(!host.isConnected||!(causes.length||related.effects.length))return;
+ host.innerHTML='<div class="section-title">因果联锁</div>'+
+  causes.map(c=>`<button class="link-card" data-cause="${c.id}"><span>${esc(CauseMatrix.signalName(c))}<small>${esc(c.name)} · ${c.count} 项动作</small></span><b>→</b></button>`).join('')+
+  related.effects.map(e=>`<button class="link-card" data-effect="${e.id}"><span>${esc(e.name)}<small>${esc(e.system)} · 联锁输出</small></span><b>→</b></button>`).join('');
+}
+function followReferences(refs,preferred=null){
+ const targets=[...new Set(refs.flatMap(ref=>ref.targets||[]))].filter(id=>id!==S.drawing.id&&S.drawingsById.has(id));
+ const codes=[...new Set(refs.map(ref=>ref.code))].join(' / ');
+ function open(id){
+  S.linkContext={code:codes,targets};
+  loadDrawing(id);
+ }
+ if(targets.includes(preferred)||targets.length===1){open(targets.includes(preferred)?preferred:targets[0]);return}
+ if(!targets.length){
+  toast(refs.every(r=>r.selfReference)?'这是当前图纸的图号':'目录内未找到关联图纸');
+  return;
+ }
+ const options=targets.map(id=>{
+  const d=S.drawingsById.get(id),edition=S.editions.get(id);
+  return `<button type="button" class="link-card" data-reference-target="${esc(id)}"><span>${esc(d.code)}<small>${esc([d.title,d.platform,d.team,edition].filter(Boolean).join(' · '))}</small></span><b>↗</b></button>`;
+ });
+ modal('选择关联图纸',options.join(''));
+ $$('#dialogBody [data-reference-target]').forEach(button=>button.onclick=()=>{
+  $('#dialog').close();
+  open(button.dataset.referenceTarget);
+ });
+}
+function openReference(code,handle=null){
+ const ref=S.drawing.references.find(r=>r.code===code&&(!handle||r.handle===handle));
+ if(ref)followReferences([ref],canEditDrawing()?ref.preferredTarget:null);
+}
 const equipmentPageSize=75;
 let equipmentRequest=0,equipmentController=null;
 function cancelEquipmentRequest(){
@@ -493,32 +561,104 @@ async function renderEquipment(rows=null,total=0,offset=0){
   };
  }
 }
-let logicRequest;
-async function ensureLogic(){
- if(S.logic)return S.logic;
- if(!logicRequest)logicRequest=api('/api/logic').then(data=>S.logic=CauseMatrix.read(data)).finally(()=>{logicRequest=null});
- return logicRequest
+const logicRequests=new Map();
+function ensureLogic(platform=S.drawing?.platform||S.platform||''){
+ const version=JSON.stringify([libraryUpdates.version,S.capabilities?.logicVersions?.[platform],platform]);
+ const entry=logicRequests.get(platform);
+ if(entry?.version===version)return entry.request;
+ const request=api('/api/logic?'+new URLSearchParams({platform})).then(CauseMatrix.read).catch(error=>{
+  if(logicRequests.get(platform)?.request===request)logicRequests.delete(platform);
+  throw error;
+ });
+ logicRequests.set(platform,{version,request});
+ return request;
 }
-async function renderLogic(){const l=await ensureLogic();if(S.tab!=='logic')return;$('#drawingTitle').textContent='紧急关断 · 因果逻辑';$('#breadcrumb').textContent='工程图纸库 / Excel 原表单元格';$('#tableView').innerHTML=`<div class="table-heading"><h2>联锁输入与输出</h2><small>${l.causes.length} 项输入 · ${l.effects.length} 项输出 · ${l.actionCount.toLocaleString()} 个执行动作标记</small></div><div class="logic-tools"><input id="logicSearch" placeholder="搜索联锁位号或中文描述" aria-label="搜索联锁位号或中文描述"><button id="logicNotes">查看说明与符号</button></div><div id="logicRows" class="results-scroll" tabindex="0" aria-label="因果逻辑表"></div>`;renderLogicRows('');$('#logicSearch').oninput=e=>renderLogicRows(e.target.value);$('#logicNotes').onclick=()=>modal('因果表 · 说明与符号',`<p>● 表示执行动作。“/”在本表图例中未注明含义。其他标记可在对应信号详情中展开核对。</p>${l.notes.map(n=>`<div class="text-note">${esc(n.text.replace(/“l”(?=表示执行动作)/g,'“●”'))}<small class="muted"> · NOTES!第 ${n.row} 行</small></div>`).join('')}`)}
-function renderLogicRows(q){const term=q.trim().toLowerCase(),rows=S.logic.causes.filter(c=>(CauseMatrix.signalName(c)+' '+c.name+' '+c.original).toLowerCase().includes(term));if(!rows.length){$('#logicRows').innerHTML='<p class="empty" role="status">没有匹配的联锁输入。可按位号或中文描述查找。</p>';return}$('#logicRows').innerHTML=`<table><thead><tr><th>输入位号</th><th>输入条件 / 设备</th><th>关断级别</th><th>动作数</th><th>原表位置</th></tr></thead><tbody>${rows.map(c=>`<tr><td><button class="details-link" data-cause="${c.id}">${esc(c.tag||'原表未填写位号')}</button></td><td>${esc(c.name)}</td><td>${esc(c.level||'—')}</td><td>${c.count}</td><td class="muted">${esc(c.cell)}</td></tr>`).join('')}</tbody></table>`}
-async function showCause(id,effect=false){
- const l=await ensureLogic(),item=(effect?l.effects:l.causes).find(x=>x.id===+id);
- if(!item)return;
- const entries=l.actions.filter(a=>a[effect?'effect':'cause']===item.id);
- const dots=entries.filter(a=>CauseMatrix.isAction(a.mark)),otherMarks=entries.filter(a=>!CauseMatrix.isAction(a.mark));
- const byId=new Map((effect?l.causes:l.effects).map(x=>[x.id,x]));
- function table(rows,showOriginal){
-  return `<table><thead><tr><th>${effect?'输入位号':'输出位号'}</th><th>中文描述</th><th>${showOriginal?'原表符号':'动作'}</th><th>单元格</th></tr></thead><tbody>${rows.map(a=>{
-   const other=byId.get(a[effect?'cause':'effect']);
-   const mark=showOriginal?esc(a.mark):'<span class="action-dot" aria-label="执行动作">●</span>';
-   return `<tr><td>${esc(other?.tag||'原表空白')}</td><td>${esc(other?.name)}</td><td>${mark}</td><td class="muted">${esc(a.cell)}</td></tr>`
-  }).join('')}</tbody></table>`
+function matrixSource(item,label=item.source){
+ const installed=S.capabilities?.logicSources?.[item.platform]||[];
+ if(!installed.includes(item.source))return esc(item.source);
+ const url='/api/logic-source?'+new URLSearchParams({platform:item.platform,file:item.source});
+ const page=/^PDF第(\d+)页/.exec(item.cell||'');
+ return '<a target="_blank" rel="noopener" href="'+esc(url+(page?'#page='+page[1]:''))+'">'+esc(label)+' ↗</a>';
+}
+let logicPlatform='',logicSystem='';
+async function renderLogic(initial=false){
+ const platforms=S.capabilities?.platforms||[];
+ if(initial||!platforms.includes(logicPlatform))logicPlatform=S.platform||S.drawing?.platform||platforms[0]||'';
+ const requested=logicPlatform;
+ let l;
+ if(S.logic?.causes[0]?.platform!==requested)$('#tableView').innerHTML='<p role="status">正在读取平台矩阵…</p>';
+ try{l=await ensureLogic(requested)}catch(error){
+  if(S.tab==='logic'&&logicPlatform===requested){
+   $('#tableView').innerHTML='<p role="alert">'+esc(error.message)+'</p><button id="retryLogic">重试</button>';
+   $('#retryLogic').onclick=()=>renderLogic();
+  }
+  return;
  }
- const extras=otherMarks.length?`<details class="matrix-source"><summary>其他原表标记 · ${otherMarks.length}</summary>
-  ${otherMarks.some(a=>a.mark==='/')?'<p>“/”的含义未在原表图例中说明。</p>':''}
-  ${otherMarks.some(a=>a.mark==='△')?'<p>△ 为条件标记，见原表 NOTES 注 22。</p>':''}${table(otherMarks,true)}</details>`:'';
- modal((effect?'联锁输出：':'联锁输入：')+(effect?(item.tag||item.name):CauseMatrix.signalName(item)),
-  `<p>${esc(item.name)}<br><span class="muted">原文：${esc(item.original)}</span></p><h3>执行动作 · ${dots.length}</h3>${dots.length?table(dots,false):'<p class="muted">原表未标注执行动作黑点。</p>'}${extras}`)
+ if(S.tab!=='logic'||logicPlatform!==requested)return;S.logic=l;
+ const systems=['ESD','F&G'];
+ const visible=x=>x.platform===logicPlatform&&(!logicSystem||x.system===logicSystem);
+ const causes=l.causes.filter(visible),effects=l.effects.filter(visible);
+ $('#drawingTitle').textContent=logicPlatform+' · 因果逻辑';
+ $('#breadcrumb').textContent='工程图纸库 / 平台因果矩阵';
+ $('#tableView').innerHTML=`<div class="table-heading"><h2>联锁输入与输出</h2><small>${causes.length} 项输入 · ${effects.length} 项输出 · ${causes.reduce((n,c)=>n+c.count,0)} 个执行动作</small></div>
+ <div class="logic-tools"><select id="logicPlatform" aria-label="因果平台"></select><select id="logicSystem" aria-label="因果系统"></select>
+ <input id="logicSearch" placeholder="搜索位号或描述" aria-label="搜索位号或描述"><button id="logicNotes">说明与符号</button></div><div id="logicRows" class="results-scroll" tabindex="0"></div>`;
+ const p=$('#logicPlatform'),s=$('#logicSystem');
+ p.replaceChildren(...platforms.map(v=>new Option(v,v)));p.value=logicPlatform;
+ s.replaceChildren(new Option('全部系统',''),...systems.map(v=>new Option(v==='ESD'?'ESD 紧急关断':'F&G 火气',v)));s.value=logicSystem;
+ p.onchange=()=>{logicPlatform=p.value;renderLogic()};
+ s.onchange=()=>{logicSystem=s.value;renderLogic()};
+ renderLogicRows('');$('#logicSearch').oninput=e=>renderLogicRows(e.target.value);
+ $('#logicNotes').onclick=()=>modal(logicPlatform+' · 原表说明',l.notes.filter(visible).map(n=>`<div class="text-note">${esc(n.text)}<small> · ${esc(n.system)} · ${esc(n.cell||('NOTES!'+n.row))} · ${matrixSource(n)}</small>${n.original?'<details><summary>原文</summary>'+esc(n.original)+'</details>':''}</div>`).join('')||'<p>当前范围未收录说明。</p>');
+}
+function renderLogicRows(q){const term=q.trim().toLowerCase(),rows=S.logic.causes.filter(c=>c.platform===logicPlatform&&(!logicSystem||c.system===logicSystem)&&(CauseMatrix.signalName(c)+' '+c.name+' '+c.original).toLowerCase().includes(term));if(!rows.length){$('#logicRows').innerHTML='<p class="empty" role="status">当前平台和系统没有符合条件的输入。</p>';return}$('#logicRows').innerHTML=`<table><thead><tr><th>输入位号</th><th>输入条件 / 设备</th><th>关断级别</th><th>动作数</th><th>原表位置</th></tr></thead><tbody>${rows.map(c=>`<tr><td><button class="details-link" data-cause="${c.id}">${esc(c.tag||'原表未填写位号')}</button></td><td>${esc(c.name)}</td><td>${esc(c.level||'—')}</td><td>${c.count}</td><td class="muted">${esc(c.system)} · ${esc(c.cell)}</td></tr>`).join('')}</tbody></table>`}
+async function showCause(id,effect=false){
+ const platform=S.tab==='logic'?logicPlatform:S.drawing?.platform;
+ const sourceDrawing=S.drawing;
+ const matrix=await ensureLogic(platform);
+ if(S.tab==='logic'?logicPlatform!==platform:S.drawing!==sourceDrawing)return;
+ const item=(effect?matrix.effects:matrix.causes).find(x=>x.id===+id);
+ if(!item)return;
+ const group=effect?[item]:CauseMatrix.signals(matrix.causes,item);
+ const byId=new Map((effect?matrix.causes:matrix.effects).map(x=>[x.id,x]));
+ const title=signal=>(effect?'联锁输出 · ':'联锁输入 · ')+(effect?(signal.tag||signal.name):CauseMatrix.signalName(signal));
+ modal(title(item),'<section class="matrix-modal"><div class="matrix-toolbar"></div><div class="matrix-detail"></div></section>');
+ const toolbar=$('#dialogBody .matrix-toolbar'),detail=$('#dialogBody .matrix-detail');
+ const switches=document.createElement('div');
+ switches.className='matrix-switch';switches.setAttribute('role','group');switches.setAttribute('aria-label','联锁信号');
+ const missing=effect?'':CauseMatrix.missingLimit(item,group);
+ if(group.length>1)toolbar.append(switches);
+ if(missing){
+  const note=document.createElement('small');note.className='muted';
+  note.textContent='原表未列该回路的'+missing+'信号';toolbar.append(note);
+ }
+ const original=document.createElement('span');original.className='matrix-original-link';toolbar.append(original);
+ const buttons=new Map();
+ if(group.length>1){
+  for(const signal of group){
+   const button=document.createElement('button');button.type='button';
+   button.textContent=[CauseMatrix.limitName(signal),signal.tag||signal.name].filter(Boolean).join(' · ');
+   button.onclick=()=>render(signal);
+   buttons.set(signal.id,button);switches.append(button);
+  }
+ }
+ function render(signal){
+  $('#dialogTitle').textContent=title(signal);
+  for(const [id,button] of buttons)button.setAttribute('aria-pressed',String(id===signal.id));
+  original.innerHTML=matrixSource(signal,'查看原始因果逻辑表');
+  original.hidden=!original.querySelector('a');
+  const field=effect?'effect':'cause',otherField=effect?'cause':'effect';
+  const entries=matrix.actions.filter(entry=>entry[field]===signal.id);
+  if(!entries.length){detail.innerHTML='<p>原表没有标记此信号的关联项。</p>';return}
+  detail.innerHTML=`<table class="matrix-detail-table"><thead><tr><th scope="col">${effect?'输入位号':'输出位号'}</th><th scope="col">描述</th><th scope="col">动作</th><th scope="col">单元格</th></tr></thead><tbody>${entries.map(entry=>{
+   const other=byId.get(entry[otherField]);
+   const mark=entry.mark==='l'?'●':entry.mark;
+   const english=other?.original&&other.original!==other.name?'<small class="matrix-line-original">'+esc(other.original)+'</small>':'';
+   const hint=entry.meaning?' title="'+esc(entry.meaning)+'" aria-label="'+esc(mark+' '+entry.meaning)+'"':'';
+   return `<tr><td>${esc(other?.tag||'—')}</td><td><div>${esc(other?.name)}</div>${english}</td><td class="matrix-mark"><span${hint}>${esc(mark)}</span></td><td class="muted matrix-cell">${esc(entry.cell)}</td></tr>`;
+  }).join('')}</tbody></table>`;
+ }
+ render(item);
 }
 async function coverage(){
  modal('文件覆盖与数据来源','<div data-coverage role="status">正在统计各平台图纸与设备…</div>');
@@ -526,11 +666,11 @@ async function coverage(){
  try{
   const rows=await api('/api/equipment?view=coverage');
   if(!host.isConnected)return;
-  host.innerHTML=`<p>当前工作台以目录中的 DWG 为图形和设备数据源，以 Excel 为因果逻辑数据源。中文图纸为独立副本，原始文件保留。</p><table><thead><tr><th>平台</th><th>DWG 图纸</th><th>设备位号出现位置</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.platform)}</td><td>${r.drawings}</td><td>${r.equipment.toLocaleString()}</td></tr>`).join('')}</tbody></table><p>设备位号、图号、工程单位和参数保留原始值。设备属性来自原始块属性，未填写的属性保持空缺。图纸关联只使用实际图号，缺少目标源图时明确提示。</p><p>中文标注通过 CAD 文字实体修改，另存为 DWG / DXF；阅读版 PDF 由中文矢量图生成。引用的旧图号或未提供的图纸不会自动替换为相似图纸。</p>`;
+  host.innerHTML=`<p>图形和设备数据来自 DWG。因果逻辑按平台和系统读取，输入、输出和关系可查阅对应的来源文件及原表位置。中文图纸单独保存。</p><table><thead><tr><th>平台</th><th>DWG 图纸</th><th>设备位号出现位置</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.platform)}</td><td>${r.drawings}</td><td>${r.equipment.toLocaleString()}</td></tr>`).join('')}</tbody></table><p>设备位号、图号、工程单位和参数保留原始值。设备属性来自原始块属性，未填写的属性保持空缺。图纸关联只使用实际图号，缺少目标源图时明确提示。</p><p>中文标注通过 CAD 文字实体修改，另存为 DWG / DXF；阅读版 PDF 由中文矢量图生成。引用的旧图号或未提供的图纸不会自动替换为相似图纸。</p>`;
  }catch(e){if(host.isConnected)host.textContent=e.message}
 }
 $('#platforms').innerHTML=[''].map(p=>`<button data-platform="${p}" class="${!p?'active':''}">${p||'全部'}</button>`).join('');
-document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.queryCadBlock)showCadBlocks(b.dataset.queryCadBlock);if(b.dataset.quality)showQuality(b.dataset.quality);if(b.dataset.drawing)loadDrawing(b.dataset.drawing);if(b.dataset.open){$('#dialog').close();loadDrawing(b.dataset.open,b.dataset.handle||null,true,null,b.hasAttribute('data-cad-block'))}if(b.dataset.refcode)openReference(b.dataset.refcode,b.dataset.refhandle);if(b.dataset.cause)showCause(b.dataset.cause);if(b.dataset.effect)showCause(b.dataset.effect,true);if('platform'in b.dataset){S.platform=b.dataset.platform;$$('[data-platform]').forEach(x=>x.classList.toggle('active',x===b));search()}if(b.dataset.tab)setTab(b.dataset.tab);if(b.dataset.export&&S.drawing){window.location.href=`/download/${S.drawing.id}/${b.dataset.export}`;$('#exportMenu').hidden=true}});
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.queryCadBlock)showCadBlocks(b.dataset.queryCadBlock);if(b.dataset.quality)showQuality(b.dataset.quality);if(b.dataset.drawing)loadDrawing(b.dataset.drawing);if(b.dataset.open){$('#dialog').close();loadDrawing(b.dataset.open,b.dataset.handle||null,true,null,b.hasAttribute('data-cad-block'))}if(b.dataset.refcode)openReference(b.dataset.refcode,b.dataset.refhandle);if(b.dataset.cause)showCause(b.dataset.cause);if(b.dataset.effect)showCause(b.dataset.effect,true);if('platform'in b.dataset){S.platform=b.dataset.platform;if(S.tab==='logic')renderLogic(true);$$('[data-platform]').forEach(x=>x.classList.toggle('active',x===b));search()}if(b.dataset.tab)setTab(b.dataset.tab);if(b.dataset.export&&S.drawing){window.location.href=`/download/${S.drawing.id}/${b.dataset.export}`;$('#exportMenu').hidden=true}});
 $('#search').addEventListener('input',e=>{
  S.query=e.target.value.trim();search.version++;search.controller?.abort();clearTimeout(search.timer);
  if(!S.query){search();return}
@@ -570,10 +710,12 @@ $('#drawingInfo').onclick=()=>{S.selected=null;renderSelection();renderDrawingIn
 $('#coverage').onclick=$('#fileCoverage').onclick=coverage;$('#sourceDownload').onclick=()=>{if(S.drawing)window.location.href='/download/'+S.drawing.id+'/original'};$('#exportToggle').onclick=()=>$('#exportMenu').hidden=!$('#exportMenu').hidden;$('#closeDialog').onclick=()=>$('#dialog').close();document.addEventListener('click',e=>{if(!e.target.closest('.export-wrap'))$('#exportMenu').hidden=true});
 SheetNavigation.attach($('#viewport'),{state:()=>({view:S.view,fit:S.fit,version:S.loadVersion}),apply:setView,tap:(x,y)=>{
  const target=document.elementFromPoint(x,y)?.closest('#viewport [data-handle]');
- if(target){const handle=target.dataset.handle,refs=drawingReferences(handle);const block=refs.length&&S.itemsByHandle.get(Linked.owner(handle))?.entity==='INSERT';if(!S.editing&&!block&&refs.length===1&&(refs[0].preferredTarget||refs[0].targets?.length===1))openReference(refs[0].code,handle);else selectItem(handle)}
+ if(!target)return;
+ const handle=target.dataset.handle,refs=drawingReferences(handle);
+ if(refs.length&&!canEditDrawing())followReferences(refs);
+ else selectItem(handle);
 }});
 $('#viewport').addEventListener('wheel',e=>{e.preventDefault();const r=$('#viewport').getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height)},{passive:false});window.addEventListener('resize',resizeView);document.addEventListener('keydown',e=>{if(document.querySelector('dialog[open]')||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;
- if(CandidateComparison.showing&&e.key==='Escape'){e.preventDefault();CandidateComparison.back();return}
  if($('#inspector').matches(':popover-open')&&e.key==='Escape'){$('#inspector').hidePopover();return}
  if(e.target.matches('input,textarea,select')||e.target.closest('#inspector'))return;if(e.key==='/'){e.preventDefault();openDirectory(true)}if(e.key.toLowerCase()==='f'&&S.tab==='drawings')fitView();if(e.key==='Escape'){$('#dialog').close();closeDirectory();if(!document.fullscreenElement)setWide(false)}});
 let watchingLibrary=false;

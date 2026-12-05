@@ -78,3 +78,10 @@
 .old-review-notes p{white-space:pre-wrap}
 .old-review-notes [role=status]{margin-inline-start:8px}
 @media(max-width:560px){.personal-review-note summary,.personal-review-note [data-checked] label,.personal-review-note button{min-height:36px}.legend-review-controls select{max-width:100%}}
+
+#inspectorBody .legend-detail:last-of-type{margin-bottom:0}
+#inspectorBody #selectionTools{margin-top:12px}
+#inspector:not(.block-editor):not(.folded):has(#selectedLegend) .inspector-footer{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#inspector:has(#selectedLegend) .inspector-utilities{display:contents}
+#inspector:has(#selectedLegend) #favoriteDrawing{display:none}
+#inspector:has(#selectedLegend) #locate{grid-column:2;grid-row:1}

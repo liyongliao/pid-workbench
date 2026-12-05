@@ -218,3 +218,20 @@ body.directory-open .directory-drawer #projectDirectory{display:flex;position:st
  .indexed-view .logic-tools input{min-width:0;flex:1}
  .indexed-view .logic-tools button{white-space:nowrap}
 }
+
+
+.matrix-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-bottom:12px}
+.matrix-toolbar:has(> :only-child[hidden]){display:none}
+.matrix-switch{display:flex;flex-wrap:wrap;gap:6px}
+.matrix-switch button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#f8eee7}
+.matrix-original-link{margin-left:auto;font-size:12px}
+.matrix-original-link a{color:var(--accent)}
+.matrix-detail-table th{position:static}
+.matrix-detail-table td:first-child,.matrix-detail-table .matrix-cell,.matrix-mark{white-space:nowrap}
+.matrix-mark,.matrix-detail-table th:nth-child(3){text-align:center}
+.matrix-line-original{display:block;color:var(--muted);margin-top:3px;font-size:.9em}
+@media(max-width:600px){
+ .matrix-detail-table th,.matrix-detail-table td{padding:8px 6px}
+ .matrix-detail-table td:first-child,.matrix-detail-table .matrix-cell{white-space:normal;overflow-wrap:anywhere}
+ .matrix-detail-table .matrix-cell{max-width:7em}
+}

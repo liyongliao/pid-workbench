@@ -36,11 +36,124 @@
   const ready=!!system?.canImport;
   $('content').innerHTML=`<h2>导入资料</h2><div class="import-types" aria-label="资料类型"><section><h3>工程图纸</h3><p>批量导入 DWG，按专业和平台归档。</p><button type="button" id="openDrawingImport" class="primary" ${ready?'':'disabled'}>选择图纸</button><p id="drawingResult" role="status"></p></section>
   <section><h3>三维模型</h3><p>NWD、RVM 或 GLB，单个文件最多 2 GB。</p><label class="model-picker">选择模型<input id="modelFile" type="file" accept=".nwd,.rvm,.glb" ${session.named?'':'disabled'}></label><button hidden id="startModel">上传模型</button><p id="modelProgress" role="status"></p></section></div>
-  <details class="runtime-check" ${ready?'':'open'}><summary>${ready?'转换环境已就绪':'图纸转换环境待配置'}</summary><p>后台转换 · ${system?.worker?(system.worker.online?'在线':'离线'):'本机服务'}　字体 · ${system?.font?.available?'就绪':'待配置'}　转换器 · ${system?.converter?.available?'就绪':'待配置'}</p>${converterHelp(system?.converter,escape)}<button type="button" id="checkRuntime">重新检查</button></details>`;
+  <section class="matrix-import" aria-labelledby="matrixHeading">
+   <header class="matrix-import-head"><div><h3 id="matrixHeading">因果逻辑矩阵</h3><p>按平台和系统导入 ESD 或火气矩阵</p></div><span id="matrixState"></span></header>
+   <div class="matrix-scope"><label>平台<select id="matrixPlatform">${caps.platforms.map(p=>'<option>'+escape(p)+'</option>').join('')}</select></label>
+   <label>因果系统<select id="matrixSystem"><option value="ESD">ESD · 紧急关断</option><option value="F&amp;G">F&amp;G · 火气系统</option></select></label></div>
+   <div class="matrix-template-panel">
+    <div><h4>下载并填写 Excel</h4><p>左侧填输入，上方填输出，在交叉格填动作符号。工作簿内有填写示例。</p>
+     <div class="matrix-actions"><a class="button" id="matrixTemplate">下载空白模板</a><a id="matrixCurrent">下载当前矩阵</a></div>
+    </div>
+    <table class="matrix-template-preview" aria-label="因果矩阵填写示例"><thead><tr><th>输入 / 输出</th><th>输出 A</th><th>输出 B</th></tr></thead><tbody>
+     <tr><th>输入一</th><td class="marked">●</td><td></td></tr><tr><th>输入二</th><td></td><td class="marked">●</td></tr>
+    </tbody></table>
+   </div>
+   <div class="matrix-upload" id="matrixDrop">
+    <div><h4>上传填写好的矩阵</h4><span id="matrixFileName">可拖入文件 · .xlsx · 最大 24 MB</span></div>
+    <label class="button matrix-picker">选择文件<input id="matrixFile" type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+    <button type="button" class="primary" id="matrixImport" disabled>校验文件</button>
+   </div>
+   <div class="matrix-feedback" id="matrixFeedback" hidden><p id="matrixStatus" role="status"></p><button type="button" class="primary" id="matrixPublish" hidden>确认导入</button></div>
+  </section>
+  <details class="platform-legend-settings"><summary>平台图例 <span id="legendSummary"></span></summary>
+   <div class="platform-legend-row"><label>图例标准<select id="platformLegend"></select></label><button type="button" id="saveLegend">保存图例</button></div>
+   <p id="legendStatus" role="status"></p>
+  </details>
+  <details class="runtime-check"><summary>${ready?'转换环境已就绪':'图纸转换环境待配置'}</summary>
+   <p>后台转换 · ${system?.worker?(system.worker.online?'在线':'离线'):'本机服务'}　字体 · ${system?.font?.available?'就绪':'待配置'}　转换器 · ${system?.converter?.available?'就绪':'待配置'}</p>
+   ${converterHelp(system?.converter,escape)}<button type="button" id="checkRuntime">重新检查</button></details>`;
+  matrixControls();
   $('openDrawingImport').onclick=()=>DrawingImport.open({ready,token,platforms:caps.platforms,aliases:caps.platformAliases,teams:settings.teams.filter(t=>t.enabled).map(t=>t.name),onReceipt:(batch,id)=>DrawingImport.remember(batch,[id],session),onAccepted:(ids,batch,skipped)=>{DrawingImport.remember(batch,ids,session,skipped);if(step===3)showDrawingProgress()}});
   $('checkRuntime').onclick=async()=>{try{await refresh();imports();message('运行状态已更新。')}catch(e){message(e.message,true)}};
   $('modelFile').onchange=()=>{const f=$('modelFile').files[0];$('startModel').hidden=!f;if(f)$('modelProgress').textContent=f.name};
   $('startModel').onclick=uploadModel;showDrawingProgress();paintModelProgress();poll()
+ }
+ function matrixControls(){
+  const platform=$('matrixPlatform'),systemSelect=$('matrixSystem'),legend=$('platformLegend');
+  const chooser=$('matrixFile'),drop=$('matrixDrop'),check=$('matrixImport'),publish=$('matrixPublish');
+  const downloadTemplate=$('matrixTemplate'),downloadCurrent=$('matrixCurrent'),feedback=$('matrixFeedback'),status=$('matrixStatus');
+  let file,validated=false,processing=false;
+  function report(text,state=''){
+   feedback.hidden=!text;feedback.dataset.state=state;status.textContent=text;
+   publish.hidden=!validated||state!=='ready';
+  }
+  function scopeChanged(){
+   const p=platform.value,s=systemSelect.value,exists=!!caps.logicVersions?.[p]?.[s];
+   const standards={old:'旧 ASME',new:'新项目 REV0',manual:'人工汉化版',...(p==='PRP'?{prp:'PRP 盖章图例'}:{})};
+   legend.replaceChildren(...Object.entries(standards).map(([value,name])=>new Option(name,value)));
+   legend.value=settings.legendStandards?.[p]||'old';
+   $('legendSummary').textContent=p?p+' · '+standards[legend.value]:'';
+   $('legendStatus').textContent='';
+   $('saveLegend').disabled=!p;legend.disabled=!p;
+   $('matrixState').textContent=exists?'已导入':p?'尚未导入':'暂无平台';
+   $('matrixState').classList.toggle('installed',exists);
+   const query=new URLSearchParams({platform:p,system:s});
+   downloadTemplate.href='/api/admin/logic-xlsx?'+query+'&template=1';
+   downloadCurrent.href='/api/admin/logic-xlsx?'+query;
+   downloadTemplate.hidden=!p;downloadCurrent.hidden=!exists;
+   chooser.disabled=!p;chooser.value='';
+   pick(null);
+   if(!p)report('请先导入一张对应平台的工程图纸。');
+  }
+  function pick(value){
+   if(processing)return;
+   file=value;validated=false;
+   check.disabled=!platform.value||!value;
+   $('matrixFileName').textContent=value?.name||'可拖入文件 · .xlsx · 最大 24 MB';
+   report('');
+  }
+  scopeChanged();platform.onchange=systemSelect.onchange=scopeChanged;
+  chooser.onchange=()=>pick(chooser.files[0]);
+  drop.ondragover=event=>{event.preventDefault();if(!chooser.disabled)drop.classList.add('dragging')};
+  drop.ondragleave=()=>drop.classList.remove('dragging');
+  drop.ondrop=event=>{
+   event.preventDefault();drop.classList.remove('dragging');
+   if(!chooser.disabled){chooser.value='';pick(event.dataTransfer.files[0])}
+  };
+  $('saveLegend').onclick=async()=>{
+   const p=platform.value,v=legend.value,button=$('saveLegend');
+   button.disabled=true;
+   try{
+    settings=await post('/api/admin/settings',{...settings,legendStandards:{...settings.legendStandards,[p]:v}});
+    if(legend.isConnected&&platform.value===p){
+     $('legendSummary').textContent=p+' · '+legend.querySelector('option[value='+v+']').text;
+     $('legendStatus').textContent='已保存。';
+    }
+   }catch(e){if(legend.isConnected)$('legendStatus').textContent=e.message}finally{button.disabled=!platform.value}
+  };
+  async function importMatrix(validate){
+   if(processing||!file||!platform.value||(!validate&&!validated))return;
+   const ext=file.name.split('.').at(-1).toLowerCase();
+   if(!['xlsx','csv'].includes(ext)||!file.size||file.size>24*1024*1024){
+    report('请选择 24 MB 以内的 .xlsx 或旧版 .csv 文件。','error');return;
+   }
+   const p=platform.value,s=systemSelect.value;
+   const query=new URLSearchParams({platform:p,system:s,format:ext,revision:caps.logicVersions?.[p]?.[s]||''});
+   if(validate)query.set('validate','1');
+   processing=true;
+   platform.disabled=systemSelect.disabled=chooser.disabled=check.disabled=publish.disabled=true;
+   report(validate?'正在校验矩阵…':'正在导入矩阵…');
+   try{
+    const counts=await request('/api/admin/platform-logic?'+query,{method:'POST',headers:{'Content-Type':ext==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv','X-Management-Token':token},body:file});
+    if(!drop.isConnected)return;
+    const summary=counts.causes+' 项输入、'+counts.effects+' 项输出、'+counts.actions+' 个关联格';
+    if(validate){
+     validated=true;
+     report('校验通过 · '+p+' / '+s+' · '+summary+'。确认后更新该矩阵。','ready');
+    }else{
+     caps=await request('/api/capabilities');
+     processing=false;scopeChanged();
+     report('已导入 '+p+' / '+s+' · '+summary+'。','ready');
+    }
+   }catch(e){
+    validated=false;
+    if(drop.isConnected)report(e.message,'error');
+   }finally{
+    processing=false;platform.disabled=systemSelect.disabled=chooser.disabled=publish.disabled=false;check.disabled=!file;
+   }
+  }
+  check.onclick=()=>importMatrix(true);
+  publish.onclick=()=>importMatrix(false);
  }
  function showDrawingProgress(){
   const el=$('drawingResult');if(!el)return;
