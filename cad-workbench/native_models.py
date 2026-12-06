@@ -1,6 +1,7 @@
 """Read the published, content-addressed Mac platform scene files."""
 import gzip
 import re
+from urllib.parse import parse_qs
 from wsgiref.util import FileWrapper
 
 
@@ -16,10 +17,15 @@ def serve(req, env, start, root, path):
             elif asset != "index.json" and (directory / (asset + ".bin.gz")).is_file():
                 file = directory / (asset + ".bin.gz")
                 etag = 'W/"' + asset + '"'
-                headers = [("ETag", etag), ("Cache-Control", "private, max-age=31536000, immutable"), ("Vary", "Accept-Encoding")]
+                headers = [("ETag", etag), ("Cache-Control", "private, max-age=31536000, immutable"), ("Vary", "Cookie, Accept-Encoding")]
                 if req.headers.get("If-None-Match") == etag:
                     start("304 Not Modified", headers)
                     return []
+                packed = parse_qs(env.get("QUERY_STRING", "")).get("pack") == ["gzip"]
+                if packed:
+                    headers.append(("Content-Length", str(file.stat().st_size)))
+                    start("200 OK", headers + [("Content-Type", "application/gzip")])
+                    return FileWrapper(file.open("rb"), 128 * 1024)
                 if re.search(r"(?:^|,)\s*gzip\s*(?:,|$)", req.headers.get("Accept-Encoding", "")):
                     stream = file.open("rb")
                     headers.extend([("Content-Encoding", "gzip"), ("Content-Length", str(file.stat().st_size))])

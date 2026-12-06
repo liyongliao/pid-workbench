@@ -119,6 +119,9 @@ def get(req, store, path):
         file = root/(key+'.gz')
         gzip_weight,identity_weight=compression_weights(req.headers.get('Accept-Encoding',''))
         headers={'ETag':'W/"'+key+'"','Cache-Control':'private, max-age=31536000, immutable','Vary':'Cookie, Accept-Encoding'}
+        if query.get('pack')==['gzip']:
+            if not_modified(req,headers):return
+            return req.stream_binary(file.open('rb'),'application/gzip',headers)
         use_gzip=gzip_weight>0 and gzip_weight>=identity_weight
         if use_gzip:
             headers['Content-Encoding']='gzip'
