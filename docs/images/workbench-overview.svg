@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="430" viewBox="0 0 1080 430" role="img" aria-labelledby="title desc">
+  <title id="title">工程图纸与模型工作台功能概览</title>
+  <desc id="desc">左侧为虚构图纸的设备检索示意，右侧为三维模型浏览示意。</desc>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M20 0H0V20" fill="none" stroke="#e6edf4"/>
+    </pattern>
+  </defs>
+  <rect width="1080" height="430" rx="24" fill="#10263b"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="34" y="50" fill="#f8fafc" font-size="26" font-weight="700">工程图纸与模型工作台</text>
+    <rect x="30" y="78" width="500" height="321" rx="15" fill="#f8fafc"/>
+    <rect x="550" y="78" width="500" height="321" rx="15" fill="#1c3b54"/>
+    <text x="53" y="112" fill="#10263b" font-size="19" font-weight="700">二维图纸与设备位号</text>
+    <text x="573" y="112" fill="#f8fafc" font-size="19" font-weight="700">三维模型与审查</text>
+    <rect x="53" y="132" width="452" height="213" rx="8" fill="url(#grid)" stroke="#ccd9e5"/>
+    <g fill="none" stroke="#116a80" stroke-width="4">
+      <path d="M80 251H168m66 0h50m44 0h68v-40h83"/>
+      <path d="M201 214v-36h105v49" stroke-dasharray="5 6" stroke-width="2"/>
+      <rect x="168" y="214" width="66" height="74" rx="25" fill="#e1f3f3"/>
+      <circle cx="306" cy="251" r="22" fill="#e1f3f3"/>
+      <path d="m299 241 16 10-16 10z" fill="#116a80" stroke="none"/>
+    </g>
+    <rect x="267" y="280" width="78" height="29" rx="5" fill="#126781"/>
+    <text x="306" y="300" text-anchor="middle" fill="#fff" font-size="14" font-weight="700">P-101</text>
+    <g stroke="#83c6ce" stroke-width="2" stroke-linejoin="round">
+      <path d="m609 255 204-61 183 55-203 63z" fill="#315b70"/>
+      <path d="m609 255 184 57v14l-184-56zm184 57 203-63v14l-203 63z" fill="#21475e"/>
+      <path d="M658 270v45m272-32v43m-137 0v16m-89-101v-47m173 75v-47" fill="none"/>
+      <path d="m704 194 75-23 98 29-77 25z" fill="#79bbbe"/>
+      <path d="m704 194 96 31v37l-96-30zm96 31 77-25v38l-77 24z" fill="#387789"/>
+      <path d="m823 172 37-11 49 15-37 12z" fill="#f8c973" stroke="#ffd891"/>
+      <path d="m823 172 49 16v35l-49-15zm49 16 37-12v35l-37 12z" fill="#bd771c" stroke="#ffd891"/>
+    </g>
+    <path d="M911 185h22v-34h53" fill="none" stroke="#ffd891" stroke-dasharray="4 4"/>
+    <text x="987" y="145" text-anchor="end" fill="#ffd891" font-size="14">审查标记</text>
+    <text x="53" y="376" fill="#34546b" font-size="15">位号检索 · 跨图跳转 · 修订发布</text>
+    <text x="573" y="376" fill="#dcebf2" font-size="15">模型浏览 · 保存视角 · 审查批注</text>
+  </g>
+</svg>

@@ -12,7 +12,7 @@ async function initializeSite(snapshot){
  teamNames.splice(0,teamNames.length,...caps.teams.filter(t=>t.enabled).map(t=>t.name));
  for(const key of ['equipment','logic'])document.querySelector(`[data-tab="${key}"]`).hidden=!caps.enabled[key];
  document.querySelector('.app-header a[href="/twin.html"]').hidden=!caps.enabled.models;
- const drawingTools=['missingList','reviewAudit','releases','coverage','fileCoverage','printResults'];
+ const drawingTools=['missingList','reviewAudit','releases','coverage','printResults'];
  for(const id of drawingTools){const button=document.getElementById(id);if(button)button.hidden=!caps.enabled.drawings||(id==='releases'&&S.role==='viewer')}
  document.getElementById('systemSettings').hidden=S.role!=='admin';
  document.getElementById('systemSettings').onclick=()=>location.assign('/settings.html');

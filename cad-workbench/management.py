@@ -249,7 +249,7 @@ class Manager:
   team=meta.get('team','工艺')
   if team not in team_names(self.vault.root if getattr(self,'vault',None) else self.base):raise ValueError('请选择所属专业')
   from disciplines import check_number
-  check_number(team,code)
+  if not (getattr(self,'vault',None) and meta.get('replaceDrawing')):check_number(team,code)
   if code and all(ch.isprintable() for ch in code):kk=[code]
   if not code or not code.isprintable() or len(code)>120:raise ValueError('请填写有效的完整图号')
   if not platform or not platform.isprintable() or len(platform)>80:raise ValueError('请填写所属区域或平台（最多 80 字）')
@@ -284,6 +284,12 @@ class Manager:
     from vault import archive
     archive(vault.root,path,job['sha256'],received=True)
     job['archived']=True
+    if meta.get('replaceDrawing'):
+     drawing=meta['replaceDrawing']
+     with vault.transaction():
+      if vault.head()!=meta['generation']:raise ValueError('图库已更新，请刷新后再操作')
+      job.update(drawing=drawing,previousDigest=meta['previousDigest'])
+      return vault.enqueue('replace',job,[drawing])
     return vault.receive_upload(job,skip_existing=meta.get('ifPresent')=='skip')
    with self.lock:
     if job.get('requestId'):

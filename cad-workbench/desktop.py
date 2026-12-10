@@ -30,13 +30,16 @@ def wait_for_unlock(path):
                 time.sleep(.1)
     raise RuntimeError("工作台服务仍在退出，请稍后再重启")
 
-def stop_local_web(root,port):
+def local_web_pid(root,port):
     lock=root/".web.lock"
     owners=owners_of(str(lock)) & owners_of(f"-iTCP:{port}","-sTCP:LISTEN")
     if len(owners)!=1:
         raise RuntimeError("无法确认该图库的监听进程，已保留原服务")
-    os.kill(owners.pop(),signal.SIGTERM)
-    wait_for_unlock(lock)
+    return owners.pop()
+
+def stop_local_web(root,port):
+    os.kill(local_web_pid(root,port),signal.SIGTERM)
+    wait_for_unlock(root/".web.lock")
 
 def stop_idle_worker(vault):
     lock=vault.root/".worker.lock"
@@ -70,12 +73,18 @@ def start(restart=False):
     port=int(os.environ.get("PID_PORT",8765))
     host=os.environ.get("PID_HOST","0.0.0.0")
     address="127.0.0.1" if host=="0.0.0.0" else host
-    env=dict(os.environ,PID_HOST=host,PID_PORT=str(port))
-    def health():
+    env=dict(os.environ,PID_DESKTOP_RUNTIME="1",PID_HOST=host,PID_PORT=str(port))
+    def health(*,recover=False):
         connection=http.client.HTTPConnection(address,port,timeout=1)
         try:
             connection.request("GET","/api/health")
-            data=json.load(connection.getresponse())
+            response=connection.getresponse()
+            if recover and 500<=response.status<600:
+                # The health endpoint also needs SQLite. Identify a failed local
+                # instance by its vault lock and listening socket before restarting.
+                local_web_pid(root,port)
+                return "unhealthy"
+            data=json.load(response)
             if data.get("instance")!=instance_id(root) or data.get("name")!="cad-workbench" or not data.get("version"):
                 raise RuntimeError("该端口正在运行其他服务或另一图库")
             return data["version"]
@@ -86,13 +95,13 @@ def start(restart=False):
         finally:connection.close()
     with (root/".launch.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        running=health()
+        running=health(recover=restart)
         if restart or running and running!=VERSION:
             # Check that a replacement can listen before interrupting the live service.
             try:
                 with socket.socket() as probe:
                     probe.bind((host,0))
-                running=health()
+                running=health(recover=restart)
             except PermissionError as exc:
                 raise RuntimeError("当前环境无权监听或访问本机端口，已保留运行中的工作台") from exc
             stop_idle_worker(vault)

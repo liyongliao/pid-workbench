@@ -326,6 +326,9 @@ class Vault:
         with self.transaction() as db:
             if db.execute("SELECT generation FROM head").fetchone()[0] != job["parent"]:
                 raise ValueError("发布所依据的图库版本已变化")
+            if job["kind"] in ("delete","replace"):
+                for table in ("assets","model_links","sheet_ai_jobs"):
+                    db.execute(f"DELETE FROM {table} WHERE drawing=?", (payload["drawing"],))
             self.index(db, base, changed, job["id"] if job["kind"]=="upload" and changed is not None else None)
             db.execute("INSERT INTO releases VALUES(?,?,?,?,?,?)", (job["id"],job["parent"],job["actor"],now(),job["kind"],json.dumps(payload["affected"])))
             if job["kind"]=="rollback":

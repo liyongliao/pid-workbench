@@ -68,4 +68,6 @@ cad-workbench/未提供的关联DWG清单.txt
 *.otf
 *.deb
 *.svg
+!/docs/images/workbench-overview.svg
 /instance/
+/cad-workbench/static/favicon.ico

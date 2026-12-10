@@ -128,6 +128,10 @@ class Request(server.Handler):
             from model_imports import status
             job=urllib.parse.parse_qs(self.path.partition('?')[2]).get('id',[''])[0]
             return self.send(status(store.root,job))
+        if path=="/api/admin/software-version":
+            if self.session["role"]!="admin":return self.send({"error":"仅管理员可检查更新"},403)
+            from software_update import desktop_install, NAS_SOCKET, nas_request
+            return self.send(dict(current=server.VERSION,desktop=desktop_install(),nas=nas_request() if NAS_SOCKET.is_socket() else None,container=Path("/.dockerenv").exists()))
         if path=="/api/admin/accounts":
             if self.session["role"]!="admin":return self.send({"error":"仅管理员可维护账号"},403)
             with contextlib.closing(store.connect()) as db, db:
@@ -188,7 +192,7 @@ def application(env,start_response):
                 wrapper=FileWrapper if req.decompressing else env.get('wsgi.file_wrapper',FileWrapper)
                 return wrapper(req.file_body,128*1024)
             return [req.wfile.getvalue()]
-        if req.command=="POST" and path in ("/api/admin/nwd-import","/api/admin/upload"):
+        if req.command=="POST" and path in ("/api/admin/nwd-import","/api/admin/upload","/api/admin/software-update"):
             req.do_POST()
             start_response(f"{req.status} {http.HTTPStatus(req.status).phrase}",req.fields)
             return [req.wfile.getvalue()]
@@ -230,6 +234,11 @@ def mutation(handler,path,data):
     if path.startswith("/api/admin/sheet-ai/"):
         from sheet_ai import mutation as sheet_mutation
         return sheet_mutation(store,server.manager,session,path.rsplit("/",1)[-1],data)
+    if path=="/api/admin/software-update":
+        if session["role"]!="admin":raise AccessError("仅管理员可升级工作台",403)
+        from software_update import install_desktop, NAS_SOCKET, nas_request
+        if NAS_SOCKET.is_socket():return nas_request(data.get("tag"))
+        return install_desktop(data.get("tag"))
     if path=="/api/admin/nwd-entry":
         from nwd_editor import edit_entry
         return edit_entry(store,data,session)
@@ -240,6 +249,14 @@ def mutation(handler,path,data):
         if session["role"]!="admin":raise AccessError("仅管理员可维护账号",403)
         return manage(server.access,store,data)
     manager=server.manager
+    if path=="/api/admin/delete-drawing" or path=="/api/admin/upload" and data.get("replaceDrawing"):
+        if session["role"]!="admin":raise AccessError("仅管理员可替换或删除图纸",403)
+        drawing=data.get("replaceDrawing") or data.get("drawing")
+        record=manager.manifest.get(drawing)
+        if not record or data.get("generation")!=store.head():raise ValueError("图库已更新，请刷新后再操作")
+        if path.endswith("/delete-drawing"):
+            return store.enqueue("delete",dict(id="d"+uuid.uuid4().hex,drawing=drawing,previousDigest=record["sha256"],actor=actor),[drawing])
+        data.update(team=record.get("team","工艺"),code=record["code"],title=manager.catmap[drawing]["title"],platform=record["platform"],previousDigest=record["sha256"])
     if path=="/api/admin/upload":
         require_team(session,data.get("team"))
         if not health()["ready"]:raise ValueError("后台转换引擎未就绪")
@@ -264,8 +281,12 @@ def mutation(handler,path,data):
         with contextlib.closing(store.connect()) as db, db:
             release=db.execute("SELECT * FROM releases WHERE id=?",(data.get("release"),)).fetchone()
             prior=db.execute("SELECT payload FROM jobs WHERE id=?",(data.get("release"),)).fetchone()
-        if not release or release["kind"]=="upload":raise ValueError("所选修订没有可恢复的前一版")
+        if not release or release["kind"] in ("upload","delete","replace"):raise ValueError("所选修订没有可恢复的前一版")
         ids=json.loads(release["drawings"])
+        if any(id not in manager.catmap for id in ids):raise ValueError("该修订的图纸已删除")
+        with contextlib.closing(store.connect()) as db:
+            later=db.execute("SELECT drawings FROM releases WHERE kind IN ('delete','replace') AND rowid>(SELECT rowid FROM releases WHERE id=?)",(release["id"],))
+            if any(set(ids).intersection(json.loads(row[0])) for row in later):raise ValueError("该图纸已替换，旧修订不能应用到新原件")
         for drawing in ids:require_team(session,manager.catmap[drawing]["team"])
         job=dict(id="r"+uuid.uuid4().hex,actor=actor,target=release["parent"],status="queued")
         derived={'plane':'planeRelease','glyphs':'glyphRelease'}.get(release["kind"])

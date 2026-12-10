@@ -63,8 +63,9 @@ test('suspending a renderer cancels active requests and permanent disposal relea
   resize:{disconnect(){calls.push('resize')}},control:disposable('controls'),light:disposable('light'),
   scene:{traverse(cb){cb({geometry:sharedGeometry,material:sharedMaterial});cb({geometry:sharedGeometry,material:sharedMaterial})},clear(){}},
   groups:new Set(),materials:[sharedMaterial],gl:{...disposable('renderer'),forceContextLoss(){calls.push('lose')}},
-  draw(){calls.push('draw')},queueDetail(){calls.push('queue')}});
+  stopMovement(){calls.push('stop movement')},draw(){calls.push('draw')},queueDetail(){calls.push('queue')}});
  view.setActive(false);
+ assert.ok(calls.includes('stop movement'));
  assert.equal(controller.signal.aborted,true);
  assert.equal(lifecycle.signal.aborted,false);
  view.setActive(true);assert.equal(view.inactive,false);assert.ok(calls.includes('queue'));

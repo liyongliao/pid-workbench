@@ -75,6 +75,7 @@ def known(vault, base, validators):
 def record_append(vault, parent, stage, changed, new_id):
     old=read_json(parent/'data/validators.json',{})
     rows=known(vault,parent,old)
+    rows.pop(new_id,None)
     changes={id:hashlib.sha256((stage/'output'/id/'drawing.json').read_bytes()).hexdigest()
              for id in changed-{new_id}}
     add_verified(rows,parent,stage,old,changes)

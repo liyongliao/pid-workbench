@@ -18,7 +18,7 @@ body{font-family:var(--ui-font);color:var(--ui-ink)}
 .menu-list{position:absolute;right:0;top:calc(100% + 5px);min-width:155px;padding:5px;z-index:30;background:#fff;border:1px solid var(--ui-line);box-shadow:0 8px 24px #29272220;border-radius:10px}
 .menu-list button,.menu-list a{display:block;background:none;border:0;text-align:left;width:100%;white-space:nowrap;border-radius:5px;padding:8px 10px;color:var(--ui-ink);font:13px var(--ui-font);text-decoration:none}
 .menu-list button:hover,.menu-list a:hover,.action-menu summary:hover,.ui-button:hover,.product-account:hover{background:var(--ui-soft)}
-.workspace{height:calc(100dvh - 84px);grid-template-columns:clamp(190px,16vw,254px) minmax(0,1fr)}
+.workspace{height:calc(100dvh - 56px);grid-template-columns:clamp(190px,16vw,254px) minmax(0,1fr)}
 .drawing-actions{align-items:center;flex-wrap:wrap}.drawing-head{position:relative;z-index:5}.drawing-actions .segmented button{min-height:32px}
 #inspector.inspector{position:fixed;inset:var(--reader-panel-top,130px) 18px auto auto;margin:0;width:min(355px,calc(100vw - 28px));max-width:none;height:auto;max-height:calc(100dvh - var(--reader-panel-top,130px) - 26px);padding:0;display:none;border:1px solid var(--ui-line);border-radius:14px;background:#fff;box-shadow:0 12px 42px #23221c29;overflow:hidden;color:var(--ui-ink)}
 #inspector.inspector:popover-open,body.wide-mode #inspector.inspector:popover-open,#workbenchShell:fullscreen #inspector.inspector:popover-open{display:flex}
@@ -31,7 +31,7 @@ body{font-family:var(--ui-font);color:var(--ui-ink)}
  .app-header,.product-header{gap:5px;flex-wrap:wrap;height:auto;min-height:84px;padding:6px 10px 0;align-content:space-between}
  .app-header nav,.product-links{order:3;width:100%;height:39px;gap:2px;margin:0;overflow-x:auto}
  .app-header .nav,.product-links a{justify-content:center;flex:1;padding:0 5px;font-size:13px}
- .workspace,body.index-page:not(.wide-mode) .workspace{height:calc(100dvh - 112px);grid-template-columns:minmax(0,1fr)}
+ .workspace,body.index-page:not(.wide-mode) .workspace{height:calc(100dvh - 84px);grid-template-columns:minmax(0,1fr)}
  body.index-page:not(.wide-mode) .main{grid-column:1}.workspace .sidebar{display:none}
  body.directory-open .sidebar{display:flex;position:absolute;top:84px;bottom:28px;left:0;width:min(300px,84vw);z-index:14;background:#faf9f6;box-shadow:5px 5px 24px #26211d24}
  #directoryToggle{display:block}.drawing-head{flex-wrap:wrap;justify-content:flex-start}.drawing-heading{flex:1}

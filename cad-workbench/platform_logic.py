@@ -151,6 +151,11 @@ def publish(root, platform, system, raw, expected, *, validate=False, workbook=N
     return matrix_counts(doc)
 
 
+def library_platforms(base, catalog):
+    from management import read_json
+    return sorted({row['platform'] for row in catalog} | set(read_json(base/'data/logic-platforms.json', [])))
+
+
 def snapshot(root, platforms):
     return {p:{s:v for s in SYSTEMS if (v:=revision(table_path(root,p,s)))} for p in platforms}
 

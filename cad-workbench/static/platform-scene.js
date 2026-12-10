@@ -26,7 +26,7 @@ function unpack(buffer,material){
  return group
 }
 
-export async function openPlatform(view,id,signal,addButton,progress,manifest=null){
+export async function openPlatform(view,id,signal,addButton,progress,manifest=null,overviewBounds=null){
  const url='/api/platforms/'+id+'/';
  if(!manifest){
   const response=await fetch(url+'index.json',{signal});
@@ -41,7 +41,7 @@ export async function openPlatform(view,id,signal,addButton,progress,manifest=nu
  const plane=new T.Plane(new T.Vector3(0,-1,0),0);
  const bounds=new T.Box3();
  for(const tile of tiles){tile.box=new T.Box3(new T.Vector3(...tile.min),new T.Vector3(...tile.max));bounds.union(tile.box);tile.lingerBox=tile.box.clone().expandByScalar(1);tile.detailRange=Math.max(16,tile.box.min.distanceTo(tile.box.max)*1.5)}
- const presets=globalThis.PidProject?.views?.[id] || {all:["全模型"]};
+ const presets=globalThis.PidProject?.views?.[id] || (overviewBounds?{overview:["水上总览"],all:["全模型"]}:{all:["全模型"]});
  let cut=null,timer=0,busy=false,changed=false,ready=false,disposed=false;
  const controller=new AbortController();let stream=new AbortController(),sky=null;
  let firstResolve,firstReject,finishOverview;
@@ -125,16 +125,21 @@ export async function openPlatform(view,id,signal,addButton,progress,manifest=nu
   }
   view.light.dirty=true
  }
+ // The displaced ocean mesh supplies the moving waterline in overview.
+ const presetHeight=name=>name==='overview'?(view.light.referenceOcean?null:0):presets[name]?.[3]??null;
+ view.refreshWaterline=()=>{
+  if(view.light.preset==='overview')applyCut(presetHeight('overview'),1)
+ };
  function environment(name){
   view.light.set('platform',name);
-  applyCut(name==='overview'?0:presets[name]?.[3]??null,name==='overview'?1:-1)
+  applyCut(presetHeight(name),name==='overview'?1:-1)
  }
  view.platformEnvironment=environment;
  // Sweep a preset cut out through the model bounds before bringing the next cut in.
  view.blendPlatformEnvironment=(from='all',to='all',t)=>{
   const name=t<.5?from:to;
   if(view.light.preset!==name)view.light.set('platform',name);
-  const height=name==='overview'?0:presets[name]?.[3]??null;
+  const height=presetHeight(name);
   const visibility=from===to?1:1-T.MathUtils.smoothstep(t<.5?t:1-t,.10,.50);
   const normal=name==='overview'?1:-1;
   const outside=normal>0?bounds.min.y-1:bounds.max.y+1;
@@ -142,6 +147,14 @@ export async function openPlatform(view,id,signal,addButton,progress,manifest=nu
  };
  function presetCamera(name,aspect=view.canvas.clientWidth/Math.max(1,view.canvas.clientHeight)){
   const target=new T.Vector3(),offset=new T.Vector3();
+  if(name==='overview'&&overviewBounds&&(id==='k'||!presets[name][1])){
+   const box=new T.Box3(new T.Vector3(...overviewBounds.min),new T.Vector3(...overviewBounds.max));
+   // Center the orbit on the working decks. Fit the mast and crane around that pivot.
+   if(presets[name][1])target.fromArray(presets[name][1]);else box.getCenter(target);
+   const direction=new T.Vector3(.92,.43,1);
+   const fit=view.fitCamera(box,direction,aspect,target);
+   return {...fit,up:[0,1,0]}
+  }
   if(name==='all'){
    bounds.getCenter(target);
    const halfFov=42*Math.PI/360;

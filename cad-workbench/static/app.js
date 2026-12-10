@@ -217,8 +217,6 @@ async function loadDrawing(id,handle=null,remember=true,restore=null,sourceBlock
   if(newEntry){storeReader(from);history.pushState({pidReader:readerEntry},'',readerUrl(id,handle,sourceBlock))}
   $('#back').disabled=!readerEntry.depth;
   const saved=SheetNavigation.restore(restore?.view,S.fit);if(saved)setView(saved);
-  $('#status').textContent=`${data.platform} · ${data.items.length.toLocaleString()} 个图元 · ${data.equipment.length} 处设备位号`;
-  $('#statusRight').textContent='CAD 矢量 · 位号与参数保留原值';
   if(handle&&S.itemsByHandle.has(handle)){
    selectItem(handle,!saved,!restore||restore.details,sourceBlock).catch(e=>{if(S.loadVersion===intent.version)toast(e.message)});
   }else if(restore?.details)openInspector();
@@ -470,7 +468,6 @@ async function selectItem(clicked,focus=false,detailsOpen=true,sourceBlock=false
  const toolPanel=$('#selectionTools');
  if(toolPanel)toolPanel.ontoggle=()=>{if(toolPanel.open&&S.selected===it)Linked.select(it)};
  renderSelection();if(focus&&!emptyInsert)locate(it);
- $('#status').textContent=`图元 ${it.handle} · 图层 ${it.layer} · ${it.tag||it.name}`;
  const tag=record?.tag||it.tag;
  if(!tag||!S.capabilities?.enabled.logic||(S.drawing.team||'工艺')!=='工艺')return;
  // Valve material specifications are not instrument tags in the cause/effect matrix.
@@ -707,7 +704,7 @@ $('#releaseNotes').onclick=async()=>{
  }catch(e){toast(e.message)}
 };
 $('#drawingInfo').onclick=()=>{S.selected=null;renderSelection();renderDrawingInfo();openInspector()};
-$('#coverage').onclick=$('#fileCoverage').onclick=coverage;$('#sourceDownload').onclick=()=>{if(S.drawing)window.location.href='/download/'+S.drawing.id+'/original'};$('#exportToggle').onclick=()=>$('#exportMenu').hidden=!$('#exportMenu').hidden;$('#closeDialog').onclick=()=>$('#dialog').close();document.addEventListener('click',e=>{if(!e.target.closest('.export-wrap'))$('#exportMenu').hidden=true});
+$('#coverage').onclick=coverage;$('#exportToggle').onclick=()=>$('#exportMenu').hidden=!$('#exportMenu').hidden;$('#closeDialog').onclick=()=>$('#dialog').close();document.addEventListener('click',e=>{if(!e.target.closest('.export-wrap'))$('#exportMenu').hidden=true});
 SheetNavigation.attach($('#viewport'),{state:()=>({view:S.view,fit:S.fit,version:S.loadVersion}),apply:setView,tap:(x,y)=>{
  const target=document.elementFromPoint(x,y)?.closest('#viewport [data-handle]');
  if(!target)return;
@@ -810,8 +807,8 @@ document.addEventListener('fullscreenchange',()=>{$('#fullscreen span').textCont
 new ResizeObserver(()=>requestAnimationFrame(resizeView)).observe($('#canvas'));
 $('#reviewAudit').onclick=async()=>{const q=await api('/api/quality'),a=q.reviewAudit;if(!a){toast('核对记录尚未载入');return}modal('原文逐项核对 · '+a.total+' 条',`<p>已确认 ${a.resolved} 条，需原设计确认 ${a.pending} 条。原设计“等待校核”的状态与翻译疑点分开记录。</p>${a.records.map(r=>`<div class="review-record"><b>${r.number}. ${esc(r.code)} · ${esc(r.category)}</b><p>${esc(r.corrected)}</p><p>${esc(r.conclusion)}</p><details><summary>原文及核对证据</summary><pre>${esc(r.original)}\n${esc(JSON.stringify(r.evidence,null,2))}</pre></details><button data-open="${r.drawing}" data-handle="${r.viewHandle||''}">${r.viewHandle?'定位到图内标注':'打开所属图纸'} ↗</button></div>`).join('')}`)};
 
-function setDrawingControls(enabled){$('#treeObjects').disabled=!enabled;for(const selector of ['#drawingInfo','#printDrawings','#chineseMode','#originalMode','#fit','#fitSmall','#zoomIn','#zoomOut','#toggleHotspots','#exportToggle','#sourceDownload','#favoriteDrawing'])$(selector).disabled=!enabled}
-function renderEmptyLibrary(){setDrawingControls(false);$('#drawingTitle').textContent=S.catalog.length?'图纸浏览已关闭':'开始建立图纸库';$('#breadcrumb').textContent='工程图纸库 / 欢迎';$('#status').textContent=S.catalog.length?'管理员已关闭图纸浏览，可在系统设置中开启':'图纸库为空 · 可以随时导入资料';$('#emptyCanvas').hidden=false;$('#emptyCanvas').innerHTML=`<div class="onboarding"><span class="eyebrow">本地 CAD 图纸库</span><h2>${S.catalog.length?'图纸浏览已关闭':'从第一张 DWG 开始'}</h2><p>上传原始 CAD，建立中文视图、设备索引和跨图关联。<br>资料保存在当前资料盘，导入完成后即可浏览和检索。</p>${S.role!=='viewer'?'<button class="solid-button" id="firstUpload">上传第一张图纸</button><button id="checkEnvironment">检查运行环境</button>':'<p>请管理员登录后导入图纸，完成后刷新页面即可查看。</p>'}</div>`;$('#inspectorBody').innerHTML='<p class="muted">导入后，点击设备可查看块属性，点击图号可跳转相关图纸。</p>';$('#firstUpload')?.addEventListener('click',()=>{if(S.role==='admin'){location.assign('/settings.html?step=3');return}toggleManagement(true);M.tab='upload';setTab('management')});$('#checkEnvironment')?.addEventListener('click',showSystemStatus)}
+function setDrawingControls(enabled){$('#treeObjects').disabled=!enabled;for(const selector of ['#drawingInfo','#printDrawings','#chineseMode','#originalMode','#fit','#fitSmall','#zoomIn','#zoomOut','#toggleHotspots','#exportToggle','#favoriteDrawing'])$(selector).disabled=!enabled}
+function renderEmptyLibrary(){setDrawingControls(false);$('#drawingTitle').textContent=S.catalog.length?'图纸浏览已关闭':'开始建立图纸库';$('#breadcrumb').textContent='工程图纸库 / 欢迎';$('#emptyCanvas').hidden=false;$('#emptyCanvas').innerHTML=`<div class="onboarding"><span class="eyebrow">本地 CAD 图纸库</span><h2>${S.catalog.length?'图纸浏览已关闭':'从第一张 DWG 开始'}</h2><p>上传原始 CAD，建立中文视图、设备索引和跨图关联。<br>资料保存在当前资料盘，导入完成后即可浏览和检索。</p>${S.role!=='viewer'?'<button class="solid-button" id="firstUpload">上传第一张图纸</button><button id="checkEnvironment">检查运行环境</button>':'<p>请管理员登录后导入图纸，完成后刷新页面即可查看。</p>'}</div>`;$('#inspectorBody').innerHTML='<p class="muted">导入后，点击设备可查看块属性，点击图号可跳转相关图纸。</p>';$('#firstUpload')?.addEventListener('click',()=>{if(S.role==='admin'){location.assign('/settings.html?step=3');return}toggleManagement(true);M.tab='upload';setTab('management')});$('#checkEnvironment')?.addEventListener('click',showSystemStatus)}
 
 async function initializeLibraryPreferences(instance){S.libraryInstance=instance||(await api('/api/health')).instance;let storage;try{storage=window.localStorage}catch{storage={getItem:()=>null,setItem:()=>{}}}S.preferences=new LibraryPreferences(storage,'pid-library:'+S.libraryInstance+':'+(S.auth?.login||S.role));document.addEventListener('click',e=>{const b=e.target.closest('[data-library-filter]');if(!b)return;S.listFilter=b.dataset.libraryFilter;$$('[data-library-filter]').forEach(x=>{x.classList.toggle('active',x===b);x.setAttribute('aria-pressed',String(x===b))});search()});$('#favoriteDrawing').onclick=()=>{if(!S.drawing)return;const active=S.preferences.toggle(S.drawing.id);updateFavoriteButton();search();toast(active?'已收藏，可在目录“收藏”中快速打开':'已取消收藏')};window.addEventListener('storage',e=>{if(e.key===S.preferences.key){S.preferences.reload();updateFavoriteButton();search()}})}
 function updateFavoriteButton(){const b=$('#favoriteDrawing');b.disabled=!S.drawing;const active=!!S.drawing&&S.preferences?.has(S.drawing.id);b.textContent=active?'★ 已收藏 · 点击取消':'☆ 收藏当前图纸';b.setAttribute('aria-pressed',String(!!active));b.classList.toggle('active',!!active)}

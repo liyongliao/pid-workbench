@@ -143,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
    if u.path=='/api/admin/platform-logic':
     if self.session['role']!='admin':raise AccessError('仅管理员可导入因果矩阵',403)
     q=urllib.parse.parse_qs(u.query);platform=q.get('platform',[''])[0];system=q.get('system',[''])[0]
-    if platform not in {r['platform'] for r in manager.catalog}:raise ValueError('未知平台')
+    if platform not in platform_logic.library_platforms(manager.base,manager.catalog):raise ValueError('未知平台')
     if not 0<length<=platform_logic.LIMIT:raise ValueError('文件须在 24 MB 以内')
     raw=self.rfile.read(length)
     if len(raw)!=length:raise ValueError('文件接收不完整')
@@ -245,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
   if path.startswith(('/api/drawing/','/output/','/download/')):
    feature='drawings';available=True
   elif path=='/api/logic':
-   feature='logic';available=has_logic(manager.base) or any(platform_logic.snapshot(root,{r['platform'] for r in manager.catalog}).values())
+   feature='logic';available=has_logic(manager.base) or any(platform_logic.snapshot(root,platform_logic.library_platforms(manager.base,manager.catalog)).values())
   else:
    feature='models'
    if path=='/api/nwd/models':return True
@@ -492,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
    pdf=file.suffix.lower()=='.pdf'
    self.send(file.read_bytes(),ctype='application/pdf' if pdf else 'application/octet-stream',filename=None if pdf else name);return
   if p=='/api/logic':
-   platforms=sorted({r['platform'] for r in catalog} or {'CEPD'})
+   platforms=platform_logic.library_platforms(BASE,catalog) or ['CEPD']
    platform=q.get('platform',[''])[0]
    if platform:platforms=[platform] if platform in platforms else []
    root=access.path.parent.parent
@@ -501,7 +501,7 @@ class Handler(BaseHTTPRequestHandler):
   if p in ('/api/admin/logic-csv','/api/admin/logic-xlsx'):
    if self.session['role']!='admin':self.send({'error':'仅管理员可下载导入表'},403);return
    platform=q.get('platform',[''])[0];system=q.get('system',['ESD'])[0]
-   if platform not in {row['platform'] for row in catalog} or system not in platform_logic.SYSTEMS:
+   if platform not in platform_logic.library_platforms(BASE,catalog) or system not in platform_logic.SYSTEMS:
     self.send({'error':'请选择有效的平台和系统'},400);return
    file=platform_logic.table_path(access.path.parent.parent,platform,system)
    if p.endswith('-xlsx'):

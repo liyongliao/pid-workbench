@@ -104,13 +104,29 @@ export class NwdRenderer {
    if(outline){onPick(outline.id,outline.point);return}
    if(this.mode==='orbit'&&this.selected>=0)onPick(-1,null)
   },listener);
+  const movement=new Set(),bindings={KeyW:'forward',ArrowUp:'forward',KeyS:'back',ArrowDown:'back',KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',KeyQ:'down',KeyC:'down',KeyE:'up',Space:'up'};
+  let motion=0,previous=0,fast=false;
+  this.stopMovement=()=>{cancelAnimationFrame(motion);motion=0;movement.clear();fast=false};
+  const direction=new T.Vector3(),right=new T.Vector3(),delta=new T.Vector3();
+  const has=action=>Number([...movement].some(code=>bindings[code]===action));
+  const advance=now=>{
+   if(!movement.size||!this.control.enabled||this.inactive||this.graphics.lost){this.stopMovement();return}
+   this.camera.getWorldDirection(direction);right.setFromMatrixColumn(this.camera.matrixWorld,0);
+   delta.copy(direction).multiplyScalar(has('forward')-has('back')).addScaledVector(right,has('right')-has('left')).addScaledVector(worldUp,has('up')-has('down'));
+   delta.normalize().multiplyScalar(Math.min(.08,(now-previous)/1000)*(fast?30:6));previous=now;
+   this.camera.position.add(delta);this.control.target.add(delta);this.control.update();
+   motion=requestAnimationFrame(advance)
+  };
   canvas.addEventListener('keydown',e=>{
-   if(this.mode!=='walk'||!['w','a','s','d','q','e','ArrowUp','ArrowDown','ArrowRight','ArrowLeft'].includes(e.key))return;
-   e.preventDefault();const dir=this.camera.getWorldDirection(new T.Vector3()),right=dir.clone().cross(worldUp).normalize();
-   const step=e.shiftKey?2:.45;
-   const move=['w','ArrowUp'].includes(e.key)?dir:['s','ArrowDown'].includes(e.key)?dir.negate():['a','ArrowLeft'].includes(e.key)?right.negate():['d','ArrowRight'].includes(e.key)?right:worldUp.clone().multiplyScalar(e.key==='e'?1:-1);
-   this.camera.position.addScaledVector(move,step);this.control.target.addScaledVector(move,step);this.control.update();this.draw()
+   if((!this.presentation&&this.mode!=='walk')||!this.control.enabled||this.inactive||e.ctrlKey||e.metaKey||e.altKey)return;
+   fast=e.shiftKey;
+   if(!bindings[e.code])return;
+   e.preventDefault();movement.add(e.code);
+   if(!motion){previous=performance.now();motion=requestAnimationFrame(advance)}
   },listener);
+  window.addEventListener('keyup',e=>{movement.delete(e.code);fast=e.shiftKey;if(!movement.size)this.stopMovement()},listener);
+  canvas.addEventListener('blur',this.stopMovement,listener);window.addEventListener('blur',this.stopMovement,listener);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)this.stopMovement()},listener);
   canvas.addEventListener('pointermove',e=>{
    if(this.mode!=='walk'||!(e.buttons&1))return;
    const rotation=new T.Euler().setFromQuaternion(this.camera.quaternion,'YXZ');
@@ -123,7 +139,7 @@ export class NwdRenderer {
   this.inactive=!active;
   this.setPlatformActive?.(active);
   if(active){this.draw();this.queueDetail();return}
-  this.light?.stopRainFrame?.();
+  this.stopMovement();this.light?.stopRainFrame?.();
   clearTimeout(this.timer);this.timer=0;
   cancelAnimationFrame(this.frame);this.frame=0;
   cancelAnimationFrame(this.outlineFrame);this.outlineFrame=0;
@@ -150,7 +166,7 @@ export class NwdRenderer {
   if(this.frame||this.inactive||this.graphics?.lost)return;
   this.frame=requestAnimationFrame(()=>{
    this.frame=0;if(this.inactive)return;const {clientWidth:w,clientHeight:h}=this.canvas;if(!w||!h)return;
-   const ratio=Math.min(this.presentation?2:1.65,devicePixelRatio||1);
+   const ratio=Math.min(this.light?.enhancedEnvironment?1.25:this.presentation?2:1.65,devicePixelRatio||1);
    if(w!==this.width||h!==this.height||ratio!==this.gl.getPixelRatio()){
     this.width=w;this.height=h;this.gl.setDrawingBufferSize(w,h,ratio);
     this.camera.aspect=w/h;this.camera.updateProjectionMatrix()
@@ -197,8 +213,8 @@ export class NwdRenderer {
  fitBox(b,dir,aspect){
   const camera=this.fitCamera(b,dir,aspect);if(camera)this.setCamera(camera)
  }
- fitCamera(b,dir,aspect=this.canvas.clientWidth/Math.max(1,this.canvas.clientHeight)){
-  if(!b)return;const c=b.getCenter(new T.Vector3());
+ fitCamera(b,dir,aspect=this.canvas.clientWidth/Math.max(1,this.canvas.clientHeight),pivot){
+  if(!b)return;const c=pivot||b.getCenter(new T.Vector3());
   const d=dir||this.camera.position.clone().sub(this.control.target);
   if(d.lengthSq()<.001)d.set(1,.6,1);
   d.normalize();
@@ -206,10 +222,10 @@ export class NwdRenderer {
   if(right.lengthSq()<1e-8)right.set(1,0,0);else right.normalize();
   const up=new T.Vector3().crossVectors(d,right);
   aspect=Math.max(.1,aspect);
-  const tan=Math.tan(42*Math.PI/360),half=b.getSize(new T.Vector3()).multiplyScalar(.5);
+  const tan=Math.tan(42*Math.PI/360);
   const corner=new T.Vector3();let distance=.3;
-  for(const x of [-half.x,half.x])for(const y of [-half.y,half.y])for(const z of [-half.z,half.z]){
-   corner.set(x,y,z);
+  for(const x of [b.min.x,b.max.x])for(const y of [b.min.y,b.max.y])for(const z of [b.min.z,b.max.z]){
+   corner.set(x,y,z).sub(c);
    const span=Math.max(Math.abs(corner.dot(right))/aspect,Math.abs(corner.dot(up)));
    distance=Math.max(distance,corner.dot(d)+1.1*span/tan)
   }
@@ -266,6 +282,7 @@ export class NwdRenderer {
   if(this.presentation&&this.outlines)this.lineFilterKey=[hidden.join(','),removed.join(','),this.context?-1:iso].join('/');
   this.outlines?.update();
   for(const group of this.groups)this.updateGroup(group);
+  if(this.light?.wideLighting)this.light.refreshFixtureVolume();
   this.light?.rainGeometryChanged?.();this.queueDetail();this.draw()
  }
  invalidate(){this.draw()}

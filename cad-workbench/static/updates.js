@@ -10,11 +10,18 @@ async function refreshLibrary(force=false){
  if(libraryUpdates.busy){await libraryUpdates.busy;if(force)return refreshLibrary(true);return}
  libraryUpdates.busy=(async()=>{
   const {version,capabilities}=await api('/api/library-version');
-  const previous=S.capabilitiesKey;
+  const previous=S.capabilitiesKey,priorDrawing=S.drawing?.id;
   await initializeSite(capabilities);
   if(!force&&version===libraryUpdates.version&&previous===S.capabilitiesKey)return;
   S.logic=null;drawingMemory=new Map();const catalog=await api('/api/catalog?view=directory');useCatalog(catalog);renderPlatforms();
   if(S.query)await search();else updateList();
+  const displayed=S.drawing?.id||priorDrawing;
+  const removed=displayed&&!S.drawingsById.has(displayed);
+  if(removed){
+   S.drawing=null;S.selected=null;readerEntry=null;$('#scene').replaceChildren();$('#inspector').hidePopover();Linked.loading();
+   history.replaceState(null,'',location.pathname);
+  }
+  if(!S.drawing&&!catalog.length&&S.tab==='drawings')renderEmptyLibrary();
   const current=S.drawing?.id,sequence=S.loadVersion;
   if(current){
    const active=()=>current===S.drawing?.id&&sequence===S.loadVersion&&!readerIntent;

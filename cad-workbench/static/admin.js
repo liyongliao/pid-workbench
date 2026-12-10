@@ -13,11 +13,11 @@ async function renderManagement(){
  $('#drawingTitle').textContent=S.editing?'图纸与关联管理':'缺失图纸清单';$('#breadcrumb').textContent='工程图纸库 / '+(S.editing?'管理模式':'补图清单');
  $('#tableView').innerHTML='<div class="empty">正在整理图纸与引用位置…</div>';
  try{await managementState();if(S.tab!=='management')return;
- $('#tableView').innerHTML=`<div class="management-intro"><div><span class="eyebrow">图纸资料管理</span><h2>图纸资料管理</h2><p>按平台补齐源图，编辑设备块属性，维护图内位置关联。</p></div><div class="management-stats"><strong>${M.state.missing.missingUnique}<small>待补图号</small></strong><strong>${M.state.missing.missingOccurrences}<small>引用位置</small></strong><strong>${S.catalog.length}<small>已有图纸</small></strong></div></div><div class="management-tabs"><button data-mtab="missing">缺图清单</button>${S.editing?'<button data-mtab="upload">上传 DWG</button><button data-mtab="sheetAi">图纸建模</button><button data-mtab="attributes">块属性</button><button data-mtab="links">手动关联记录</button><button data-mtab="audit">修改日志</button>':S.role!=='viewer'?'<button id="enableEditing">进入管理模式</button>':''}<a href="/reports/缺失关联图号清单.html?download=1">下载完整清单</a><a href="/reports/缺失关联图号清单.txt?download=1">文本版</a></div><div id="managementContent"></div>`;
+ $('#tableView').innerHTML=`<div class="management-intro"><div><span class="eyebrow">图纸资料管理</span><h2>图纸资料管理</h2><p>按平台补齐源图，编辑设备块属性，维护图内位置关联。</p></div><div class="management-stats"><strong>${M.state.missing.missingUnique}<small>待补图号</small></strong><strong>${M.state.missing.missingOccurrences}<small>引用位置</small></strong><strong>${S.catalog.length}<small>已有图纸</small></strong></div></div><div class="management-tabs"><button data-mtab="missing">缺图清单</button>${S.editing&&S.role==='admin'?'<button data-mtab="drawings">图纸维护</button>':''}${S.editing?'<button data-mtab="upload">上传 DWG</button><button data-mtab="sheetAi">图纸建模</button><button data-mtab="attributes">块属性</button><button data-mtab="links">手动关联记录</button><button data-mtab="audit">修改日志</button>':S.role!=='viewer'?'<button id="enableEditing">进入管理模式</button>':''}<a href="/reports/缺失关联图号清单.html?download=1">下载完整清单</a><a href="/reports/缺失关联图号清单.txt?download=1">文本版</a></div><div id="managementContent"></div>`;
  $('#enableEditing')?.addEventListener('click',()=>{toggleManagement(true);renderManagement()});renderManagementTab();if(S.editing)resumeBatch();
  }catch(e){$('#tableView').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
-function renderManagementTab(){if(!S.editing)M.tab='missing';$$('[data-mtab]').forEach(b=>b.classList.toggle('active',b.dataset.mtab===M.tab));if(M.tab==='sheetAi')SheetAI.open();else if(M.tab==='audit')renderChangeLog();else if(M.tab==='upload')renderUpload();else if(M.tab==='links')renderManualLinks();else if(M.tab==='attributes')renderAttributeManager();else renderMissing()}
+function renderManagementTab(){if(!S.editing)M.tab='missing';$$('[data-mtab]').forEach(b=>b.classList.toggle('active',b.dataset.mtab===M.tab));if(M.tab==='drawings'&&S.role==='admin')renderDrawingMaintenance();else if(M.tab==='sheetAi')SheetAI.open();else if(M.tab==='audit')renderChangeLog();else if(M.tab==='upload')renderUpload();else if(M.tab==='links')renderManualLinks();else if(M.tab==='attributes')renderAttributeManager();else renderMissing()}
 function renderMissing(){const r=M.state.missing;$('#managementContent').innerHTML=`<div class="missing-tools"><label>平台 <select id="missingPlatform"><option value="">全部平台</option>${r.platforms.map(p=>`<option value="${esc(p.platform)}" ${p.platform===M.platform?'selected':''}>${esc(p.platform)} · ${p.drawings} 个图号</option>`).join('')}</select></label><input id="missingSearch" aria-label="搜索缺失图号或来源图纸" placeholder="搜索缺失图号、来源图纸或名称" value="${esc(M.query)}"><span id="missingCount"></span></div><p class="position-help">位置来自 CAD 原始坐标；辅助网格 A–F 从上至下，1–8 从左至右。点击“定位”可直接查看引用标注。</p><div id="missingRows"></div>`;$('#missingPlatform').onchange=e=>{M.platform=e.target.value;renderMissingRows()};$('#missingSearch').oninput=e=>{M.query=e.target.value;renderMissingRows()};renderMissingRows()}
 function renderMissingRows(){const q=M.query.toUpperCase().replace(/\s/g,''),groups=M.state.missing.groups.filter(g=>(!M.platform||g.platform===M.platform)&&(!q||[g.key,...g.codes,...g.occurrences.flatMap(o=>[o.sourceCode,o.sourceTitle])].join(' ').toUpperCase().replace(/\s/g,'').includes(q)));$('#missingCount').textContent=groups.length+' 个图号';let platform='';$('#missingRows').innerHTML=groups.map(g=>{const heading=g.platform!==platform?`<h3 class="platform-heading">${esc(g.platform)} <small>待补源图</small></h3>`:'';platform=g.platform;return heading+`<details class="missing-group" ${groups.length<4?'open':''}><summary><span class="missing-number">${esc(g.key)}</span><span>${g.occurrences.length} 处引用 · ${new Set(g.occurrences.map(o=>o.drawing)).size} 张来源图</span><b>查看位置</b></summary><div class="missing-group-body"><div class="group-actions"><span>原图写法：${esc(g.codes.join('、'))}</span>${S.editing?`<button data-supply="${esc(g.key)}">＋ 补充此图 DWG</button>`:''}</div>${g.occurrences.map(o=>`<article class="occurrence"><div><b>${esc(o.sourceCode)}</b><p>${esc(o.sourceTitle)}</p><small>${esc(o.sourcePlatform)} · ${esc(o.zone)} · 网格 ${esc(o.grid)} · 句柄 ${esc(o.handle)}</small><p class="coordinate">${esc(o.referenceType)} · X ${o.xy[0]} / Y ${o.xy[1]}</p><details><summary>引用原文、邻近标注与文件</summary><p>${esc(o.context)}</p><p>邻近：${esc(o.nearby)}</p><p class="source-path">${esc(o.sourceFile)}</p></details></div><div class="occurrence-actions"><button data-open="${o.drawing}" data-handle="${o.handle}">定位 ↗</button>${S.editing?`<button data-edit-reference="${o.drawing}" data-ref-handle="${o.handle}" data-ref-code="${esc(o.code)}">编辑关联</button>`:''}</div></article>`).join('')}</div></details>`}).join('')||'<div class="empty">当前筛选下没有缺失引用。</div>'}
 function renderUpload(){
@@ -85,3 +85,41 @@ function renderPendingChanges(){const el=$('#pendingChanges');if(!el)return;cons
 async function publishDrafts(){const button=$('#publishDrafts');button.disabled=true;try{const job=await adminPost('/api/admin/attributes/publish',{counter:M.state.drafts.counter});M.myBatch=job.id;await managementState();renderPendingChanges();watchBatch(job.id)}catch(e){toast(e.message);$('#batchProgress').textContent=e.message;button.disabled=false}}
 function resumeBatch(){const job=M.state?.drafts?.jobs.find(j=>!['complete','failed'].includes(j.status));if(job&&!M.attributeWatching.has(job.id))watchBatch(job.id)}
 async function watchBatch(id){M.attributeWatching.add(id);try{await managementState();renderPendingChanges();renderAttributeJobs();const job=M.state.drafts.jobs.find(j=>j.id===id);if(!job)throw Error('未找到统一保存记录');if(!['complete','failed'].includes(job.status)){setTimeout(()=>watchBatch(id),1500);return}M.attributeWatching.delete(id);if(job.status==='complete'){await afterPublication();if(M.myBatch===id&&$('#pendingChanges')){M.myBatch=null;$('#dialog').close();const ids=job.children.map(c=>c.slice(id.length+1));const last=ids.includes(M.lastDraft?.drawing)?M.lastDraft:null,target=last?.drawing||(ids.includes(S.drawing?.id)?S.drawing.id:ids[0]);if(target===S.drawing?.id){setTab('drawings');const shown=await setReaderLanguage('chinese');if(shown&&last)await selectItem(last.handle,last.handle!==S.selected?.handle)}else if(target)await loadDrawing(target,last?.handle,true,null,false,'chinese');}}toast(job.message)}catch(e){if($('#batchProgress'))$('#batchProgress').textContent=e.message;setTimeout(()=>watchBatch(id),3000)}}
+
+async function renderDrawingMaintenance(){
+ const host=$('#managementContent');
+ host.innerHTML='<section class="admin-card"><h3>图纸维护</h3><label>图纸 <select id="maintainDrawing"></select></label> <button id="replaceDrawing">替换 DWG</button> <button id="deleteDrawing">删除图纸</button><input type="file" accept=".dwg" hidden><p role="status"></p></section>';
+ const select=host.querySelector('select'),file=host.querySelector('input'),status=host.querySelector('[role=status]');
+ const buttons=[...host.querySelectorAll('button')];
+ function lock(busy){select.disabled=busy;buttons.forEach(b=>b.disabled=busy||!select.value)}
+ for(const d of S.catalog)select.add(new Option([d.platform,d.code,d.title,S.editions.get(d.id)].filter(Boolean).join(' · '),d.id));
+ if(S.drawing)select.value=S.drawing.id;
+ lock(true);
+ try{
+  const {generation}=await api('/api/health');
+  lock(false);
+  async function submit(replacement){
+   const drawing=select.value,name=select.selectedOptions[0].text;
+   if(!confirm(replacement?'用 '+replacement.name+' 替换 '+name+'？':'删除 '+name+' 的源图、中文图纸和本图关联？'))return;
+   lock(true);
+   try{
+    let job;
+    if(replacement){
+     const query=new URLSearchParams({replaceDrawing:drawing,generation,filename:replacement.name});
+     job=await api('/api/admin/upload?'+query,{method:'POST',headers:{'X-Management-Token':M.state.token},body:replacement});
+    }else job=await adminPost('/api/admin/delete-drawing',{drawing,generation});
+    do{
+     status.textContent=job.message||'已提交，等待后台处理';
+     await new Promise(resolve=>setTimeout(resolve,1200));
+     job=await api('/api/admin/job?id='+encodeURIComponent(job.id));
+    }while(!['complete','failed'].includes(job.status));
+    if(job.status==='failed')throw Error(job.message);
+    await afterPublication();
+    if(S.tab==='management'&&M.tab==='drawings')renderDrawingMaintenance();
+    toast(replacement?'图纸已替换':'图纸已删除')
+   }catch(error){status.textContent=error.message;lock(false)}
+  }
+  buttons[0].onclick=()=>file.click();file.onchange=()=>{const next=file.files[0];file.value='';if(next)submit(next)};
+  buttons[1].onclick=()=>submit(null)
+ }catch(error){status.textContent=error.message}
+}

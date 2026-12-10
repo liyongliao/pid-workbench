@@ -269,7 +269,7 @@ function openToolDrawer(){
  dialog.showModal();$('closeDrawer').focus({preventScroll:true})
 }
 function tools(){
- const items=[['home','⌂','主页',()=>{viewer.separate(0);isolate=-1;select(-1);scene.camera?applyCamera(scene):twinMode&&homePreset?homePreset():viewer.home(info.view);activeView='';renderPanel()}],['fit','⊡','拟合',()=>viewer.fit(selected>=0?selected:isolate)],['pan','✥','平移'],['zoom','⊕','缩放'],['orbit','⟳','环绕'],['walk','♙','漫游'],['measure','↔','测量'],['cut','◩','剖切',()=>{setPanel('settings');$('sectionAxis')?.focus()}],['explode','◇','分解',()=>{setPanel('settings');$('explode')?.focus()}],['mark','✎','标记']];
+ const items=[['home','⌂','主页',()=>{viewer.separate(0);isolate=-1;select(-1);twinMode&&homePreset?homePreset():scene.camera?applyCamera(scene):viewer.home(info.view);activeView='';renderPanel()}],['fit','⊡','拟合',()=>viewer.fit(selected>=0?selected:isolate)],['pan','✥','平移'],['zoom','⊕','缩放'],['orbit','⟳','环绕'],['walk','♙','漫游'],['measure','↔','测量'],['cut','◩','剖切',()=>{setPanel('settings');$('sectionAxis')?.focus()}],['explode','◇','分解',()=>{setPanel('settings');$('explode')?.focus()}],['mark','✎','标记']];
  for(const [id,icon,label,action] of items){
   if(embed&&['cut','explode','mark'].includes(id))continue;
   const b=button('',action||(()=>setMode(id)));b.dataset.tool=id;b.hidden=twinMode&&id==='mark';b.title=label;b.append(toolIcon(id),node('span',label));$('tools').append(b)
@@ -486,9 +486,24 @@ function settingsPanel(p){
   const environment=group('环境与照明');
   const light=viewer.light,weather=node('select');weather.id='platformWeather';
   for(const [key,climate] of Object.entries(weatherPresets))weather.add(new Option(climate.label,key));
-  weather.value=light.weather;weather.onchange=()=>light.setWeather(weather.value);
+  weather.value=light.weather;weather.onchange=()=>{light.setWeather(weather.value);renderPanel()};
   environment.append(field('场景天气（模拟）',weather));
+  function option(label,checked,change){
+   const input=node('input');input.type='checkbox';input.checked=checked;input.onchange=()=>change(input.checked);environment.append(field(label,input))
+  }
+  option('增强天空与动态海面',Boolean(light.oceanLoad),on=>{light.setEnhancedEnvironment(on);renderPanel()});
+  if(light.oceanLoad&&!light.referenceOcean)environment.append(node('output','正在载入海面…'));
+  function slider(label,key,max,step,unit){
+   const input=node('input');input.type='range';input.min=0;input.max=max;input.step=step;input.value=light.sea[key];
+   const output=node('output',input.value+' '+unit),control=field(label,input);control.append(output);
+   input.oninput=()=>{light.setSea(key,Number(input.value));output.textContent=input.value+' '+unit};environment.append(control)
+  }
+  const rainy=light.weather==='rain';
+  if(light.enhancedEnvironment)slider('浪高','height',14,.1,'m');
+  if(light.enhancedEnvironment||rainy)slider('风速','wind',65,1,'m/s');
+  if(rainy)slider('雨量','rain',100,1,'%');
   if(light.fixtures.length){
+   option('全平台灯光照射',light.wideLighting,on=>light.setWideLighting(on));
    const lamps=node('input');lamps.id='platformLights';lamps.type='checkbox';lamps.checked=light.lampsOn;
    lamps.onchange=()=>light.setWeather(light.weather,lamps.checked);
    environment.append(field('现场灯具 · '+light.fixtures.length+' 盏',lamps))
@@ -603,6 +618,7 @@ async function init(){
   if(renderers.has(twin)){const view=renderers.get(twin);view.graphics.resume();return view}
   const high=twin&&authored,canvas=$(twin?'canvas':'reviewCanvas');
   const view=new NwdRenderer(canvas,tree,index,asset,pick,msg=>{if(view===viewer)$('progress').textContent=msg},c=>{if(view===viewer)frame(c)},high,twin);
+  view.environmentChanged=message=>{if(view===viewer){if(panel==='settings')renderPanel();if(message)notify(message)}};
   view.graphicsChanged=()=>graphicsChanged(view);liveViews.add(view);
   try{
    await loadOverview(view,twin,high);
@@ -623,7 +639,7 @@ async function init(){
     view.platformProgress=[done<total?'平台分块 '+done+' / '+total:'',warning].filter(Boolean).join(' · ');
     if(view===viewer&&!view.inactive){$('progress').textContent=view.platformProgress;$('retryChunks').hidden=!view.platformHasErrors}
     else if(!viewer)$('status').textContent=view.platformProgress||'正在载入平台模型…'
-   },native);
+   },native,info.view);
    const applyEnvironment=view.platformEnvironment;
    view.platformEnvironment=name=>{applyEnvironment(name);$('preset').value=name}
   }else{
@@ -700,6 +716,7 @@ async function init(){
    if(old?.native)environment=old.light.preset;
    const targetCanvas=$(twin?'canvas':'reviewCanvas');
    if(targetCanvas.hidden){targetCanvas.classList.add('staging');targetCanvas.hidden=false}
+   const firstVisit=!renderers.has(twin);
    const next=await rendererFor(twin);
    if(old&&!twinMode&&twin){
     reviewDraft={scene,dirty,baseline,revision,edits,redos};
@@ -712,9 +729,11 @@ async function init(){
     }else{scene=JSON.parse(baseline);dirty=false;edits=[];redos=[]}
     reviewDraft=null;isolate=-1
    }
-   const pose=old?.cameraState()||scene.camera;
+   // Each workspace keeps its own orbit pivot. Published cameras belong to review.
+   const pose=!twin&&firstVisit?scene.camera:null;
    if(old&&old!==next){old.separate(0);old.setActive(false);if(mobileGraphics())old.graphics.suspend();old.ready=false;old.clearMeasurement();measurement=null;measureStart=null}
    viewer=next;viewer.setActive(true);$('progress').textContent=viewer.platformProgress||'';twinMode=twin;next.canvas.classList.remove('staging');showChrome(twin);
+   if(twin&&viewer.native)$('preset').value=viewer.light.preset;
    if(pose){
     viewer.platformEnvironment?.(environment);
     viewer.setCamera(pose);$('preset').value=environment

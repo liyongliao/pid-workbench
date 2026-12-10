@@ -78,6 +78,9 @@ def execute(vault, job):
                     restore(vault,stage,payload)
                 else:
                     restore_drawings(vault,stage,payload)
+            elif job["kind"] in ("delete","replace"):
+                from drawing_maintenance import publish
+                publish(vault,stage,job,payload)
             elif job["kind"]=="glyphs":
                 from cad_glyph_revision import install
                 install(vault,stage,job)

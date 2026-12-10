@@ -135,7 +135,8 @@ def capabilities(manager):
     root = manager.vault.root if getattr(manager, 'vault', None) else manager.base
     settings = read(root)
     catalog = manager.catalog
-    platforms = sorted({r['platform'] for r in catalog if r.get('platform')})
+    from platform_logic import library_platforms
+    platforms = library_platforms(manager.base,catalog)
     aliases = {alias: dest for alias, dest in PLATFORM_ALIASES.items()
                if dest in platforms and alias not in platforms}
     models = list((root / 'models').glob('*/editor/index.json'))

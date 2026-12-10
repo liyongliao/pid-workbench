@@ -52,37 +52,43 @@ export function createOcean(onChange=()=>{}) {
         slope*=chop*(1.0-smoothstep(80.0,550.0,dist));
         vec3 n=normalize(vec3(-slope.x,1.0,-slope.y));
         vec3 eye=normalize(cameraPosition-vOceanPosition);
-        vec3 reflection=reflect(-eye,n);reflection.y=abs(reflection.y);
+        // At grazing incidence the visible facets face the viewer. Fold occluded
+        // normals toward the vertical to avoid white aliasing along the horizon.
+        n=normalize(mix(n,vec3(0.,1.,0.),(1.-smoothstep(-.18,.22,dot(eye,n)))*.78));
+        vec3 reflection=reflect(-eye,n);reflection.y=max(.005,reflection.y);
         vec3 skyRadiance=vec3(.2,.3,.4);
         if(oceanReady>.5)skyRadiance=textureCubeUV(oceanEnv,normalize(reflection),.20).rgb;
         skyRadiance=mix(horizonColor,skyRadiance,skyMix);
-        float fresnel=.0203+.9797*pow(1.0-clamp(mix(eye.y,dot(eye,n),.28),0.0,1.0),5.0);
-        vec3 waterRadiance=vec3(.012,.046,.057)*(1.0+clamp(slope.x+slope.y,-.15,.15));
+        float fresnel=.0203+.9797*pow(1.0-clamp(dot(eye,n),0.0,1.0),5.0);
+        vec3 waterRadiance=vec3(.012,.056,.063)*(1.0+clamp(slope.x+slope.y,-.15,.15));
         vec3 radiance=mix(waterRadiance,skyRadiance,fresnel);
         vec3 horizonDirection=normalize(vec3(vOceanPosition.x-cameraPosition.x,0.0,vOceanPosition.z-cameraPosition.z));
         vec3 horizonRadiance=texture2D(oceanSky,equirectUv(horizonDirection)).rgb;
         horizonRadiance=mix(horizonColor,horizonRadiance*.90,skyMix);
-        radiance=mix(radiance,horizonRadiance,smoothstep(800.0,4200.0,dist));
+        radiance=mix(radiance,horizonRadiance,smoothstep(360.0,4200.0,dist));
         gl_FragColor=vec4(radiance,1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #include <fog_fragment>
       }`,
   });
-  // Cubic spacing concentrates a small grid around the working platform while
-  // spanning the horizon. Static swell adds real silhouette without extra passes.
-  const geometry=new THREE.PlaneGeometry(24000,24000,128,128),pos=geometry.attributes.position;
-  for(let i=0;i<pos.count;i++){
-    const x=Math.sign(pos.getX(i))*Math.pow(Math.abs(pos.getX(i))/12000,3)*12000;
-    const y=Math.sign(pos.getY(i))*Math.pow(Math.abs(pos.getY(i))/12000,3)*12000;
-    const wx=x+100,wz=-y-105;
-    const h=.042*Math.sin(wx*.11+wz*.07)+.028*Math.sin(wx*.04-wz*.16)+.014*Math.sin(wx*.31+wz*.18);
-    pos.setXYZ(i,x,y,h);
+  function grid(segments){
+    const geometry=new THREE.PlaneGeometry(24000,24000,segments,segments),pos=geometry.attributes.position;
+    function seaAxis(v){
+      const t=Math.abs(v)/12000;
+      return Math.sign(v)*(t<.75?t*240:180+11820*Math.pow((t-.75)*4,2));
+    }
+    for(let i=0;i<pos.count;i++){
+      const x=seaAxis(pos.getX(i)),y=seaAxis(pos.getY(i));
+      const wx=x+100,wz=-y-105;
+      pos.setXYZ(i,x,y,.042*Math.sin(wx*.11+wz*.07)+.028*Math.sin(wx*.04-wz*.16))
+    }
+    geometry.computeBoundingSphere();return geometry
   }
-  geometry.computeVertexNormals();geometry.computeBoundingSphere();
+  const geometry=grid(128);
   const mesh=new THREE.Mesh(geometry,material);
   mesh.rotation.x=-Math.PI/2;mesh.position.set(100,0,-105);group.add(mesh);
-  return {group,setWeather(climate,weather){
+  return {group,mesh,setWeather(climate,weather){
     const atmospheric=weather!=='clear';
     if(material.fog!==atmospheric){material.fog=atmospheric;material.needsUpdate=true}
     material.uniforms.skyMix.value=weather==='clear'?1:weather==='night'?0:climate.horizon*.25;

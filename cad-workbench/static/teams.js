@@ -13,7 +13,7 @@ async function releaseManager(){
  $('#dialog').close();
  modal('图纸修订',releases.map(r=>{
   const names=r.drawings.map(id=>S.catalog.find(d=>d.id===id)?.code||id).join('、');
-  return `<article class="admin-card"><b>${esc(names)}</b><p>${esc(r.created)} · ${esc(r.actor)}</p>${r.kind==='upload'?'首次入库':`<button data-restore="${esc(r.id)}">恢复这批图纸到修改前</button>`}</article>`;
+  return `<article class="admin-card"><b>${esc(names)}</b><p>${esc(r.created)} · ${esc(r.actor)}</p>${r.kind==='delete'?'已删除':r.kind==='replace'?'已替换':r.kind==='upload'?'首次入库':`<button data-restore="${esc(r.id)}">恢复这批图纸到修改前</button>`}</article>`;
  }).join('')||'<p>暂无已发布的新修订。</p>');
  for(const b of $$('[data-restore]'))b.onclick=async()=>{
   if(!confirm('确认将所列图纸恢复到这次修改前，并生成新修订？'))return;

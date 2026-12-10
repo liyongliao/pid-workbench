@@ -89,6 +89,8 @@ test('small pans preserve the directional shadow grid through geometry updates',
  const light=Object.create(SceneLight.prototype),sun=new T.DirectionalLight();
  const target=new T.Vector3(164,36,-129),camera=new T.PerspectiveCamera();
  Object.assign(light,{mode:'platform',dir:new T.Vector3(-.48,.85,.54).normalize(),sun,lamps:[],
+  fixtureUniforms:{fixturePower:{value:0},fixtureMap:{value:null}},
+  rainSurface:{wetReady:{value:0},wetScene:{value:null},wetDepth:{value:null}},
   shadowRight:new T.Vector3(),shadowUp:new T.Vector3(),shadowAnchor:new T.Vector3(),
   view:{camera,control:{target},renderer:{shadowMap:{}}}});
  sun.shadow.mapSize.set(2048,2048);
@@ -113,6 +115,8 @@ test('zoom returns to the same shadow footprints and blends smoothly inside and 
  const light=Object.create(SceneLight.prototype),sun=new T.DirectionalLight();
  const target=new T.Vector3(164,36,-129),camera=new T.PerspectiveCamera();
  Object.assign(light,{mode:'platform',dir:new T.Vector3(-.48,.85,.54).normalize(),sun,sunIntensity:3,lamps:[],
+  fixtureUniforms:{fixturePower:{value:0},fixtureMap:{value:null}},
+  rainSurface:{wetReady:{value:0},wetScene:{value:null},wetDepth:{value:null}},
   shadowRight:new T.Vector3(),shadowUp:new T.Vector3(),shadowAnchor:new T.Vector3(),
   view:{scene:new T.Scene(),camera,control:{target},renderer:{shadowMap:{}}}});
  sun.shadow.mapSize.set(2048,2048);

@@ -3,17 +3,15 @@ const el=id=>document.getElementById(id);
 const vec=a=>new Vector3().fromArray(a);
 const point=a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite);
 function validCamera(c){return c&&point(c.eye)&&point(c.target)&&point(c.up)&&Number.isFinite(c.fov)&&vec(c.eye).distanceTo(vec(c.target))>.0001}
-// A cyclic Hermite curve in orbit coordinates. Shared time-based tangents keep
-// speed continuous at the joins, including the last shot returning to the intro.
+// Interpolate the camera position in world space. Its viewing direction and focus
+// distance travel independently, including across the loop seam.
 function orbitRoute(stops){
  const first=stops[0],intro=structuredClone(first.camera);
- const opening=new Spherical().setFromVector3(vec(intro.eye).sub(vec(intro.target)));
- opening.radius*=1.12;opening.theta-=.045;
- intro.eye=vec(intro.target).add(new Vector3().setFromSpherical(opening)).toArray();
+ intro.eye=vec(intro.eye).sub(vec(intro.target)).multiplyScalar(1.12).add(vec(intro.target)).toArray();
  const shots=[{...first,camera:intro,seconds:6,detailMove:false},...stops];
  const keys=shots.map(({camera:c})=>{
   const orbit=new Spherical().setFromVector3(vec(c.eye).sub(vec(c.target)));
-  return [...c.target,Math.log(orbit.radius),orbit.phi,orbit.theta,c.fov,...c.up]
+  return [...c.eye,Math.log(orbit.radius),orbit.phi,orbit.theta,c.fov,...c.up]
  });
  const legs=keys.map((key,i)=>{
   const next=keys[(i+1)%keys.length],duration=shots[i].seconds;
@@ -37,17 +35,19 @@ function orbitRoute(stops){
   const u=1-t,h=t*t*(3-2*t);
   for(let j=0;j<key.length;j++)values[j]=key[j]+h*delta[j]+duration*t*u*(u*tangent[i][j]-t*tangent[next][j]);
   if(shots[i].detailMove){
-   // Stay in the surveyed bay. A shallow push around its existing subject keeps
-   // foreground steel out of the lens when the next location is on another deck.
+   // Dolly straight into the detail without leaving the surveyed bay.
    for(let j=0;j<key.length;j++)values[j]=key[j];
-   values[3]-=.038*h;values[5]+=.027*h
+   const shot=shots[i].camera,push=.036*h;
+   for(let j=0;j<3;j++)values[j]+=push*(shot.target[j]-shot.eye[j]);
+   values[3]=Math.log((1.-push)*Math.exp(key[3]))
   }
   const [x,y,z,logRadius,phi,theta,fov,ux,uy,uz]=values;
   up.set(ux,uy,uz);
   if(up.lengthSq()<1e-6)up.set(0,1,0);
   offset.setFromSpherical(spherical.set(Math.exp(logRadius),phi,theta));
-  pose.target[0]=x;pose.target[1]=y;pose.target[2]=z;
-  pose.eye[0]=x+offset.x;pose.eye[1]=y+offset.y;pose.eye[2]=z+offset.z;
+  pose.eye[0]=x;pose.eye[1]=y;pose.eye[2]=z;
+  if(shots[i].detailMove){for(let j=0;j<3;j++)pose.target[j]=shots[i].camera.target[j]}
+  else{pose.target[0]=x-offset.x;pose.target[1]=y-offset.y;pose.target[2]=z-offset.z;}
   up.normalize().toArray(pose.up);pose.fov=fov;return pose
  }
  return {shots,sample}

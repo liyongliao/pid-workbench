@@ -486,7 +486,6 @@ const Linked=(()=>{
   el('sheetChanges').hidden=true;el('modelFocus').disabled=true;label('');
   const useAssembly=authored&&!previewPipe;
   el('modelBasis').hidden=!useAssembly;el('modelBasis').open=false;
-  document.querySelector('.link-state').lastChild.textContent=useAssembly?' 精细模型联动':' 本图示意联动';
   notice('正在载入三维视图…');
   if(!render){
    try{
