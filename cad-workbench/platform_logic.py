@@ -153,7 +153,9 @@ def publish(root, platform, system, raw, expected, *, validate=False, workbook=N
 
 def library_platforms(base, catalog):
     from management import read_json
-    return sorted({row['platform'] for row in catalog} | set(read_json(base/'data/logic-platforms.json', [])))
+    drawing_platforms = {row['platform'] for row in catalog if row.get('platform')}
+    logic_platforms = set(read_json(base/'data/logic-platforms.json', []))
+    return sorted(drawing_platforms | logic_platforms)
 
 
 def snapshot(root, platforms):
